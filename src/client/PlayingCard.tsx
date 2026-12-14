@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Card } from '../shared/types';
 
 const RANK_NAMES: Record<string, string> = {
@@ -29,10 +30,85 @@ export function PlayingCard({ card, small }: { card: Card; small?: boolean }) {
   );
 }
 
-export function CardBack({ small }: { small?: boolean }) {
-  return <span className={`card back${small ? ' small' : ''}`} role="img" aria-label="Hidden card" />;
-}
-
 export function CardSlot() {
   return <span className="card slot" aria-hidden="true" />;
+}
+
+export const DEAL_SLIDE_MS = 700;
+export const FLIP_MS = 600;
+export const DEAL_STAGGER_MS = 300;
+
+const ANIMATION_KEY = 'holdem.animations';
+
+/** Players choose animations in the app; on by default regardless of the OS motion setting. */
+export function animationsEnabled(): boolean {
+  try {
+    return localStorage.getItem(ANIMATION_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setAnimationsEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(ANIMATION_KEY, enabled ? 'on' : 'off');
+  } catch {
+    // Storage unavailable (e.g. private mode restrictions); the class below still applies.
+  }
+  document.documentElement.classList.toggle('no-animations', !enabled);
+}
+
+const prefersReducedMotion = () => !animationsEnabled();
+
+/**
+ * A table card that, when mounted, slides from the center of the felt to its
+ * position face-down, then flips face-up once its value is known. If the value
+ * arrives later (e.g. a showdown reveal), it flips in place.
+ */
+export function DealtCard({ card, delay = 0 }: { card: Card | null; delay?: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  // Timing is fixed at mount so later re-renders do not restart the animation.
+  const [mountDelay] = useState(() => (prefersReducedMotion() ? 0 : delay));
+  const mountedAt = useRef(Date.now());
+  const [faceUp, setFaceUp] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const felt = el?.closest('.felt');
+    // Measure once: a repeated effect run (StrictMode) would see the card already displaced.
+    if (!el || !felt || el.classList.contains('dealing') || prefersReducedMotion()) return;
+    const from = felt.getBoundingClientRect();
+    const to = el.getBoundingClientRect();
+    el.style.setProperty('--dx', `${from.left + from.width / 2 - (to.left + to.width / 2)}px`);
+    el.style.setProperty('--dy', `${from.top + from.height / 2 - (to.top + to.height / 2)}px`);
+    el.style.setProperty('--deal-delay', `${mountDelay}ms`);
+    el.style.setProperty('--deal-duration', `${DEAL_SLIDE_MS}ms`);
+    el.classList.add('dealing');
+  }, []);
+
+  useEffect(() => {
+    if (!card) {
+      setFaceUp(false);
+      return;
+    }
+    // Wait for the slide to finish before flipping; reveals after landing flip immediately.
+    const landsAt = mountedAt.current + (prefersReducedMotion() ? 0 : mountDelay + DEAL_SLIDE_MS);
+    const timer = setTimeout(() => setFaceUp(true), Math.max(0, landsAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [card]);
+
+  const suit = card ? SUITS[card[1]] : null;
+  return (
+    <span ref={ref} className="card3d" role="img" aria-label={card && faceUp ? cardLabel(card) : 'Face-down card'}>
+      <span className={`card3d-inner${faceUp ? ' face-up' : ''}`}>
+        <span className="card face back" aria-hidden="true" />
+        {card && suit && (
+          <span className={`card face front suit-${card[1]}`} aria-hidden="true">
+            <span className="rank">{card[0] === 'T' ? '10' : card[0]}</span>
+            <span className="suit">{suit.symbol}</span>
+          </span>
+        )}
+      </span>
+    </span>
+  );
 }

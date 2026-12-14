@@ -1,5 +1,6 @@
-import type { PlayerView, SeatView } from '../shared/types';
-import { CardBack, CardSlot, PlayingCard } from './PlayingCard';
+import { useEffect, useRef } from 'react';
+import type { Card, PlayerView, SeatView } from '../shared/types';
+import { CardSlot, DEAL_STAGGER_MS, DealtCard } from './PlayingCard';
 
 function Seat({ seat, view }: { seat: SeatView | null; view: PlayerView }) {
   if (!seat) {
@@ -23,6 +24,9 @@ function Seat({ seat, view }: { seat: SeatView | null; view: PlayerView }) {
   const revealed = !hand ? view.lastHand?.reveals.find((r) => r.seat === seat.seat) : undefined;
   const ownLast = !hand && seat.isYou ? view.lastHandOwnCards : null;
   const shownCards = seat.holeCards ?? revealed?.holeCards ?? ownLast;
+  const handNumber = hand?.handNumber ?? view.lastHand?.handNumber ?? 0;
+  // Cards are dealt one at a time starting left of the button (heads-up: the non-button seat).
+  const dealPosition = view.buttonSeat === seat.seat ? 1 : 0;
 
   return (
     <section
@@ -47,14 +51,15 @@ function Seat({ seat, view }: { seat: SeatView | null; view: PlayerView }) {
         ))}
       </div>
       <div className="hole-cards">
-        {shownCards ? (
-          shownCards.map((c) => <PlayingCard key={c} card={c} />)
-        ) : seat.hasHiddenCards ? (
-          <>
-            <CardBack />
-            <CardBack />
-          </>
-        ) : null}
+        {shownCards || seat.hasHiddenCards
+          ? [0, 1].map((i) => (
+              <DealtCard
+                key={`${handNumber}-${i}`}
+                card={shownCards?.[i] ?? null}
+                delay={(i * 2 + dealPosition) * DEAL_STAGGER_MS}
+              />
+            ))
+          : null}
       </div>
       {revealed && <p className="hand-desc">{revealed.handDescription}</p>}
       {seat.streetBet > 0 && <p className="street-bet">Bet: {seat.streetBet.toLocaleString()}</p>}
@@ -66,6 +71,12 @@ export function TableView({ view }: { view: PlayerView }) {
   const you = view.seats[view.youSeat];
   const others = view.seats.filter((s, i) => i !== view.youSeat);
   const board = view.hand?.board ?? view.lastHand?.board ?? [];
+  // Stagger only cards that are new since the last render (a flop, or an all-in runout).
+  const shownBoard = useRef<Card[]>([]);
+  const alreadyShown = board.filter((c) => shownBoard.current.includes(c)).length;
+  useEffect(() => {
+    shownBoard.current = board;
+  });
   return (
     <div className="felt">
       {others.map((s, i) => (
@@ -73,7 +84,13 @@ export function TableView({ view }: { view: PlayerView }) {
       ))}
       <div className="center" aria-label="Community cards and pot">
         <div className="board">
-          {Array.from({ length: 5 }, (_, i) => (board[i] ? <PlayingCard key={board[i]} card={board[i]} /> : <CardSlot key={i} />))}
+          {Array.from({ length: 5 }, (_, i) =>
+            board[i] ? (
+              <DealtCard key={board[i]} card={board[i]} delay={Math.max(0, i - alreadyShown) * DEAL_STAGGER_MS} />
+            ) : (
+              <CardSlot key={`slot-${i}`} />
+            ),
+          )}
         </div>
         <p className="pot">
           {view.hand ? (

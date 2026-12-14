@@ -3,6 +3,7 @@ import type { HostActionType, TableInfoResponse } from '../shared/types';
 import { MAX_NAME_LENGTH } from '../shared/types';
 import { ActionBar } from './ActionBar';
 import { api } from './api';
+import { animationsEnabled, setAnimationsEnabled } from './PlayingCard';
 import { HandSummaryView, ResultsPanel } from './Results';
 import { TableView } from './TableView';
 import { useTable } from './useTable';
@@ -32,9 +33,20 @@ export function App() {
           Private Hold'em
         </a>
         <span className="play-money">Play money only · no monetary value</span>
+        <AnimationToggle />
       </header>
       <main>{match ? <TablePage invite={match[1]} /> : <CreateTablePage />}</main>
     </div>
+  );
+}
+
+function AnimationToggle() {
+  const [enabled, setEnabled] = useState(animationsEnabled);
+  useEffect(() => setAnimationsEnabled(enabled), [enabled]);
+  return (
+    <button type="button" className="btn small anim-toggle" aria-pressed={enabled} onClick={() => setEnabled((e) => !e)}>
+      Animations: {enabled ? 'on' : 'off'}
+    </button>
   );
 }
 
