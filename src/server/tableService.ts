@@ -11,6 +11,7 @@ import {
   requestEnd,
   resumeAfterReconnect,
   resumeTable,
+  setShowCards,
   startNextHand,
   startSession,
   upgradeState,
@@ -79,6 +80,9 @@ export function parseCommand(raw: unknown): CommandRequest | null {
   if (!Number.isSafeInteger(expectedVersion)) return null;
   if (!payload || typeof payload !== 'object') return null;
   const p = payload as Record<string, unknown>;
+  if (p.kind === 'preference' && typeof p.showCards === 'boolean') {
+    return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'preference', showCards: p.showCards } };
+  }
   if (p.kind === 'host' && typeof p.action === 'string' && HOST_ACTIONS.has(p.action)) {
     return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'host', action: p.action as never } };
   }
@@ -335,7 +339,8 @@ export class TableService {
     } catch (err) {
       return { ok: false, code: 'unavailable', error: (err as Error).message };
     }
-    if (request.expectedVersion !== state.version) {
+    // A preference does not depend on the table state, so it is not rejected as stale.
+    if (request.payload.kind !== 'preference' && request.expectedVersion !== state.version) {
       return { ok: false, code: 'stale', error: 'The table has changed; refreshing.' };
     }
 
@@ -345,6 +350,9 @@ export class TableService {
     try {
       if (payload.kind === 'player') {
         next = applyPlayerAction(state, actorId, payload.action, now);
+      } else if (payload.kind === 'preference') {
+        next = setShowCards(state, actorId, payload.showCards);
+        if (next === state) return { ok: true, version: state.version };
       } else if (payload.action === 'start') {
         this.requireEveryoneConnected(tableId, state);
         next = startSession(state, actorId, this.newDeck(), now);
@@ -363,7 +371,14 @@ export class TableService {
       const committed = this.commit(state, next, {
         actorId,
         commandId: request.commandId,
-        commandType: payload.kind === 'player' ? payload.action.type : payload.action,
+        commandType:
+          payload.kind === 'player'
+            ? payload.action.type
+            : payload.kind === 'preference'
+              ? payload.showCards
+                ? 'showCards'
+                : 'hideCards'
+              : payload.action,
         amount: payload.kind === 'player' ? (payload.action.amount ?? null) : null,
         handNumber: state.hand?.handNumber ?? null,
       });

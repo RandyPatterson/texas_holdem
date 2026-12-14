@@ -45,6 +45,9 @@ export function HandSummaryView({ hand }: { hand: HandSummary }) {
           ))}
         </ul>
       )}
+      {hand.mucked && hand.mucked.length > 0 && (
+        <p className="muted mucked">{hand.mucked.map((m) => m.name).join(', ')} mucked (cards not shown)</p>
+      )}
       <details>
         <summary>Actions</summary>
         <ol className="action-log">

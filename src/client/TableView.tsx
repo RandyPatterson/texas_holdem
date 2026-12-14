@@ -28,6 +28,9 @@ function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
   if (seat.allIn) badges.push({ label: 'All-in', short: 'All-in', kind: 'allin' });
   if (!seat.connected) badges.push({ label: 'Disconnected', short: 'Away', kind: 'disconnected' });
   if (!hand && seat.stack === 0 && view.status !== 'waiting') badges.push({ label: 'Out of chips', short: 'Out', kind: 'out' });
+  if (!hand && view.lastHand?.mucked?.some((m) => m.seat === seat.seat)) {
+    badges.push({ label: 'Mucked (cards not shown)', short: 'Mucked', kind: 'mucked' });
+  }
 
   const revealed = !hand ? view.lastHand?.reveals.find((r) => r.seat === seat.seat) : undefined;
   const ownLast = !hand && seat.isYou ? view.lastHandOwnCards : null;

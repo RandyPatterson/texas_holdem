@@ -105,8 +105,11 @@ survives a process crash or power loss on a filesystem that honors fsync.
   from each player's total contribution; folded players' chips stay in the pots but they cannot win. Each pot is
   compared separately, ties split evenly, and odd chips go to tied winners clockwise from the button.
   Saved results record every pot, its eligible seats, and its awards.
-- **Reveals (proposed policy):** at showdown all live hands are revealed. Folded hands and the winner of an
-  uncontested pot are never revealed. Each player can still see their own cards from the last hand.
+- **Reveals:** at showdown, every player who wins or splits any pot (main or side) is always revealed. Other players
+  still in the hand are revealed unless they turned off **Show my hand at showdown**, in which case their losing hand is
+  mucked: the server never sends those cards to anyone else, and the table and history just say they mucked. The setting
+  is per player, private (others never see it), saved with the table, and can be changed at any time. Folded hands and
+  the winner of an uncontested pot are never revealed. Each player can still see their own cards from the last hand.
 - **Disconnects:** when a participant (anyone with chips or cards in the current hand) disconnects, the table
   pauses and shows who it is waiting for. Play resumes automatically as soon as every participant is connected
   again. Busted players can leave without pausing the game. There is no turn timer yet (phase 4), so a player who

@@ -22,7 +22,9 @@ export type HostActionType = 'start' | 'resume' | 'endAfterHand';
 
 export type CommandPayload =
   | { kind: 'player'; action: PlayerAction }
-  | { kind: 'host'; action: HostActionType };
+  | { kind: 'host'; action: HostActionType }
+  /** Show your hole cards at showdown (true), or only when you win a pot (false). */
+  | { kind: 'preference'; showCards: boolean };
 
 export interface CommandRequest {
   commandId: string;
@@ -81,6 +83,8 @@ export interface HandSummary {
   awards: PotAward[];
   refunds: { seat: number; name: string; amount: number }[];
   reveals: ShowdownReveal[];
+  /** Players who reached showdown, lost, and chose not to show (absent in older saved hands). */
+  mucked?: { seat: number; name: string }[];
   /** True when the hand ended because every opponent folded. */
   uncontested: boolean;
   actions: PublicActionRecord[];
@@ -142,6 +146,8 @@ export interface PlayerView {
   settings: TableSettings;
   youSeat: number;
   youAreHost: boolean;
+  /** Your showdown preference; other players' preferences are never sent. */
+  youShowCards: boolean;
   buttonSeat: number | null;
   seats: (SeatView | null)[];
   hand: HandView | null;

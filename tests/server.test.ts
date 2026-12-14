@@ -556,3 +556,31 @@ describe('busted players', () => {
     db.close();
   });
 });
+
+describe('showdown preference over sockets', () => {
+  it('applies even with an old version, stays private, and survives a restart', async () => {
+    let { base, server } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    let h = await connect(base, inviteId, hostCookie);
+    const g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    const before = await h.waitFor((v) => !!v.hand);
+    expect(before.youShowCards).toBe(true);
+
+    // The guest toggles while the table has moved on: a preference is never stale.
+    const result = await g.send({ kind: 'preference', showCards: false }, { version: 1 });
+    expect(result).toMatchObject({ ok: true });
+    await g.waitFor((v) => v.youShowCards === false);
+    expect(h.latest().youShowCards).toBe(true);
+    for (const p of h.payloads) expect(p).not.toMatch(/"showCards"/);
+
+    // Setting the same value again changes nothing.
+    const version = g.latest().version;
+    expect(await g.send({ kind: 'preference', showCards: false })).toMatchObject({ ok: true, version });
+
+    await stop(server);
+    ({ base, server } = await start());
+    const g2 = await connect(base, inviteId, guestCookie);
+    expect(g2.latest().youShowCards).toBe(false);
+  });
+});

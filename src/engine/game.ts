@@ -34,6 +34,8 @@ export interface SeatState {
   /** Chips behind (not yet committed to the current hand). */
   stack: number;
   totalBuyIn: number;
+  /** Show hole cards at showdown; when false they are shown only if this player wins a pot. Default true. */
+  showCards?: boolean;
 }
 
 export interface HandPlayer {
@@ -601,14 +603,20 @@ function settle(state: TableState, now: string): TableState {
     };
   });
 
+  // Winners always show. Other players at showdown show unless they chose to muck losing hands.
+  const winnerSeats = new Set(awards.flatMap((a) => a.winners.map((w) => w.seat)));
+  const shows = (p: HandPlayer) => winnerSeats.has(p.seat) || tableSeat(state, p.seat).showCards !== false;
   const reveals: ShowdownReveal[] = uncontested
     ? []
-    : live.map((p) => ({
+    : live.filter(shows).map((p) => ({
         seat: p.seat,
         name: tableSeat(state, p.seat).name,
         holeCards: [...p.holeCards],
         handDescription: ranks.get(p.seat)!.description,
       }));
+  const mucked = uncontested
+    ? []
+    : live.filter((p) => !shows(p)).map((p) => ({ seat: p.seat, name: tableSeat(state, p.seat).name }));
 
   const chipsAfter = state.seats.reduce((sum, s) => sum + (s?.stack ?? 0), 0);
   if (chipsAfter !== chipsBefore) throw new Error('Chip conservation violated during settlement');
@@ -620,6 +628,7 @@ function settle(state: TableState, now: string): TableState {
     awards,
     refunds,
     reveals,
+    mucked,
     uncontested,
     actions: hand.actions,
     completedAt: now,
@@ -677,6 +686,17 @@ export function participantIds(state: TableState): string[] {
   return state.seats
     .filter((s): s is SeatState => !!s && (s.stack > 0 || !!state.hand?.players.some((p) => p.playerId === s.playerId)))
     .map((s) => s.playerId);
+}
+
+/** A player's showdown preference: show their cards, or show them only when they win a pot. */
+export function setShowCards(state: TableState, playerId: string, showCards: boolean): TableState {
+  if (state.status === 'ended') throw new EngineError('illegal', 'The session has ended');
+  const seat = seatOf(state, playerId);
+  if (!seat) throw new EngineError('forbidden', 'You are not seated at this table');
+  if ((seat.showCards !== false) === showCards) return state;
+  const next = clone(state);
+  seatOf(next, playerId)!.showCards = showCards;
+  return next;
 }
 
 /** Host ends the session now if no hand is active, otherwise after the current hand. */

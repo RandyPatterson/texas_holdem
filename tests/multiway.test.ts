@@ -5,6 +5,7 @@ import {
   applyPlayerAction,
   createTable,
   legalActionsFor,
+  setShowCards,
   startNextHand,
   startSession,
   totalChips,
@@ -335,5 +336,59 @@ describe('invariants over generated multiway play', () => {
     expect(sidePotHands).toBeGreaterThan(20);
     expect(splitPotHands).toBeGreaterThan(0);
     expect(new Set(sizes).size).toBe(8); // every table size from 2 to 9
+  });
+});
+
+describe('showdown preference', () => {
+  const holes = { 0: ['Kh', 'Kd'], 1: ['Ah', 'Ad'], 2: ['3h', '8s'] };
+  const allInShowdown = (s: TableState) => {
+    s = act(s, 0, { type: 'allIn' });
+    s = act(s, 1, { type: 'call' });
+    return act(s, 2, { type: 'call' });
+  };
+
+  it('mucks a losing hand when its player hides, and never sends those cards to others', () => {
+    let s = startSession(table([1000, 1000, 1000]), id(0), deckFor(3, 0, holes, DRY_BOARD), NOW);
+    s = setShowCards(s, id(0), false); // seat 0 (kings) will lose to aces
+    expect(projectPlayerView(s, id(0), () => true).youShowCards).toBe(false);
+    expect(projectPlayerView(s, id(1), () => true).youShowCards).toBe(true);
+    s = allInShowdown(s);
+    expect(s.lastHand!.reveals.map((r) => r.seat)).toEqual([1, 2]); // the winner and a loser who shows
+    expect(s.lastHand!.mucked).toEqual([{ seat: 0, name: 'P0' }]);
+    for (const viewer of [1, 2]) {
+      const json = JSON.stringify(projectPlayerView(s, id(viewer), () => true));
+      expect(json).not.toContain('"Kh"');
+      expect(json).not.toContain('"Kd"');
+    }
+    // The player still sees their own mucked cards.
+    expect(projectPlayerView(s, id(0), () => true).lastHandOwnCards).toEqual(['Kh', 'Kd']);
+  });
+
+  it('always shows a winner, including tied winners and side-pot-only winners', () => {
+    let s = startSession(table([1000, 1000, 1000]), id(0), deckFor(3, 0, holes, DRY_BOARD), NOW);
+    s = setShowCards(s, id(1), false); // the winner hides
+    s = allInShowdown(s);
+    expect(s.lastHand!.reveals.map((r) => r.seat)).toEqual([0, 1, 2]);
+    expect(s.lastHand!.mucked).toEqual([]);
+
+    const tie = deckFor(2, 0, { 0: ['2h', '3h'], 1: ['2d', '3d'] }, ['Ts', 'Js', 'Qd', 'Kh', 'Ac']);
+    let t = startSession(table([1000, 1000]), id(0), tie, NOW);
+    t = setShowCards(setShowCards(t, id(0), false), id(1), false);
+    t = act(t, 0, { type: 'allIn' });
+    t = act(t, 1, { type: 'call' });
+    expect(t.lastHand!.reveals.map((r) => r.seat)).toEqual([0, 1]);
+
+    // Seat 1 wins only the main pot; seat 0 wins the side pot; seat 2 loses both.
+    let u = startSession(table([1000, 300, 1000]), id(0), deckFor(3, 0, holes, DRY_BOARD), NOW);
+    for (const seat of [0, 1, 2]) u = setShowCards(u, id(seat), false);
+    u = allInShowdown(u);
+    expect(u.lastHand!.reveals.map((r) => r.seat)).toEqual([0, 1]);
+    expect(u.lastHand!.mucked).toEqual([{ seat: 2, name: 'P2' }]);
+  });
+
+  it('ignores a repeated setting and refuses players who are not seated', () => {
+    const s = table([1000, 1000]);
+    expect(setShowCards(s, id(0), true)).toBe(s);
+    expect(() => setShowCards(s, 'stranger', false)).toThrow(/not seated/);
   });
 });

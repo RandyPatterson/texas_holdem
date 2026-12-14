@@ -270,6 +270,25 @@ function Game({ invite }: { invite: string }) {
         </p>
       )}
 
+      {view.status !== 'ended' && (
+        <div className="player-options" role="group" aria-label="Your options">
+          <button
+            type="button"
+            className="btn small"
+            aria-pressed={view.youShowCards}
+            disabled={!live || pending}
+            onClick={() => send({ kind: 'preference', showCards: !view.youShowCards })}
+          >
+            Show my hand at showdown: {view.youShowCards ? 'On' : 'Off'}
+          </button>
+          <span className="hint">
+            {view.youShowCards
+              ? 'Your cards are shown whenever you reach showdown.'
+              : 'Your cards are shown only if you win a pot; otherwise they are mucked.'}
+          </span>
+        </div>
+      )}
+
       {view.youAreHost && view.status !== 'ended' && (
         <div className="host-controls" role="group" aria-label="Host controls">
           {view.status === 'waiting' && (

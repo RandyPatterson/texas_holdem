@@ -794,3 +794,19 @@ details summary {
 .no-animations .win-banner-card {
   animation: none;
 }
+
+.player-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 10px 0 0;
+}
+
+.badge-mucked {
+  background: #3d3550;
+}
+
+.mucked {
+  margin: 4px 0;
+}

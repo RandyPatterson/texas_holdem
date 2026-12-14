@@ -73,6 +73,7 @@ export function projectPlayerView(
     settings: { ...state.settings },
     youSeat: viewerSeat.seat,
     youAreHost: viewerSeat.isHost,
+    youShowCards: viewerSeat.showCards !== false,
     buttonSeat: state.buttonSeat,
     seats,
     hand: hand
