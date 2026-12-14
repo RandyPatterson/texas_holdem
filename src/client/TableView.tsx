@@ -2,51 +2,61 @@ import { useEffect, useRef } from 'react';
 import type { Card, PlayerView, SeatView } from '../shared/types';
 import { CardSlot, DEAL_STAGGER_MS, DealtCard } from './PlayingCard';
 
-function Seat({ seat, view }: { seat: SeatView | null; view: PlayerView }) {
-  if (!seat) {
-    return (
-      <section className="seat empty" aria-label="Empty seat">
-        <p>Waiting for a player…</p>
-      </section>
-    );
-  }
+/** Keep a full deal around two seconds regardless of how many players are dealt in. */
+const MAX_DEAL_MS = 2000;
+
+interface SeatProps {
+  seat: SeatView;
+  view: PlayerView;
+  compact: boolean;
+  /** Position in the deal order (0 = first card dealt) and how many players were dealt in. */
+  dealIndex: number;
+  dealCount: number;
+}
+
+function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
   const hand = view.hand;
   const toAct = hand?.toActSeat === seat.seat && view.status === 'running';
-  const badges: string[] = [];
-  if (view.buttonSeat === seat.seat) badges.push('Dealer');
-  if (hand?.smallBlindSeat === seat.seat) badges.push('SB');
-  if (hand?.bigBlindSeat === seat.seat) badges.push('BB');
-  if (seat.isHost) badges.push('Host');
-  if (seat.folded) badges.push('Folded');
-  if (seat.allIn) badges.push('All-in');
-  if (!seat.connected) badges.push('Disconnected');
+  const badges: { label: string; short: string; kind: string }[] = [];
+  if (view.buttonSeat === seat.seat) badges.push({ label: 'Dealer', short: 'D', kind: 'dealer' });
+  if (hand?.smallBlindSeat === seat.seat) badges.push({ label: 'Small blind', short: 'SB', kind: 'sb' });
+  if (hand?.bigBlindSeat === seat.seat) badges.push({ label: 'Big blind', short: 'BB', kind: 'bb' });
+  if (seat.isHost) badges.push({ label: 'Host', short: 'Host', kind: 'host' });
+  if (seat.folded) badges.push({ label: 'Folded', short: 'Folded', kind: 'folded' });
+  if (seat.allIn) badges.push({ label: 'All-in', short: 'All-in', kind: 'allin' });
+  if (!seat.connected) badges.push({ label: 'Disconnected', short: 'Away', kind: 'disconnected' });
+  if (!hand && seat.stack === 0 && view.status !== 'waiting') badges.push({ label: 'Out of chips', short: 'Out', kind: 'out' });
 
   const revealed = !hand ? view.lastHand?.reveals.find((r) => r.seat === seat.seat) : undefined;
   const ownLast = !hand && seat.isYou ? view.lastHandOwnCards : null;
   const shownCards = seat.holeCards ?? revealed?.holeCards ?? ownLast;
   const handNumber = hand?.handNumber ?? view.lastHand?.handNumber ?? 0;
-  // Cards are dealt one at a time starting left of the button (heads-up: the non-button seat).
-  const dealPosition = view.buttonSeat === seat.seat ? 1 : 0;
+  const stagger = Math.min(DEAL_STAGGER_MS, MAX_DEAL_MS / (2 * Math.max(dealCount, 1)));
+
+  const status = [
+    `${seat.stack.toLocaleString()} chips`,
+    ...badges.map((b) => b.label),
+    toAct ? 'to act' : '',
+    seat.streetBet > 0 ? `bet ${seat.streetBet.toLocaleString()}` : '',
+  ].filter(Boolean);
 
   return (
     <section
-      className={`seat${toAct ? ' to-act' : ''}${seat.folded ? ' folded' : ''}${seat.isYou ? ' you' : ''}`}
-      aria-label={`${seat.name}${seat.isYou ? ' (you)' : ''}`}
+      className={`seat${compact ? ' compact' : ''}${toAct ? ' to-act' : ''}${seat.folded ? ' folded' : ''}${seat.isYou ? ' you' : ''}`}
+      aria-label={`${seat.name}${seat.isYou ? ' (you)' : ''}: ${status.join(', ')}`}
     >
       <div className="seat-head">
-        <span className="name">
+        <span className="name" title={seat.name}>
           {seat.name}
           {seat.isYou && <span className="you-tag"> (you)</span>}
         </span>
-        <span className="stack" aria-label={`Stack ${seat.stack} chips`}>
-          {seat.stack.toLocaleString()}
-        </span>
+        <span className="stack">{seat.stack.toLocaleString()}</span>
       </div>
-      <div className="badges">
-        {toAct && <span className="badge turn">▶ To act</span>}
+      <div className="badges" aria-hidden="true">
+        {toAct && <span className="badge turn">{compact ? '▶ Turn' : '▶ To act'}</span>}
         {badges.map((b) => (
-          <span key={b} className={`badge badge-${b.toLowerCase().replace(/[^a-z]/g, '')}`}>
-            {b}
+          <span key={b.kind} className={`badge badge-${b.kind}`} title={b.label}>
+            {compact ? b.short : b.label}
           </span>
         ))}
       </div>
@@ -56,20 +66,39 @@ function Seat({ seat, view }: { seat: SeatView | null; view: PlayerView }) {
               <DealtCard
                 key={`${handNumber}-${i}`}
                 card={shownCards?.[i] ?? null}
-                delay={(i * 2 + dealPosition) * DEAL_STAGGER_MS}
+                small={compact}
+                delay={(i * dealCount + dealIndex) * stagger}
               />
             ))
           : null}
       </div>
       {revealed && <p className="hand-desc">{revealed.handDescription}</p>}
-      {seat.streetBet > 0 && <p className="street-bet">Bet: {seat.streetBet.toLocaleString()}</p>}
+      {seat.streetBet > 0 && (
+        <p className="street-bet" aria-hidden="true">
+          Bet {seat.streetBet.toLocaleString()}
+        </p>
+      )}
     </section>
   );
 }
 
 export function TableView({ view }: { view: PlayerView }) {
-  const you = view.seats[view.youSeat];
-  const others = view.seats.filter((s, i) => i !== view.youSeat);
+  const seatCount = view.seats.length;
+  const you = view.seats[view.youSeat]!;
+  // Opponents in clockwise order, starting from the seat to your left.
+  const opponents = Array.from({ length: seatCount - 1 }, (_, i) => view.seats[(view.youSeat + 1 + i) % seatCount]).filter(
+    (s): s is SeatView => !!s,
+  );
+  const compact = opponents.length > 2;
+
+  // Cards are dealt one at a time, starting left of the button.
+  const button = view.hand ? view.buttonSeat ?? 0 : view.lastHand?.buttonSeat ?? 0;
+  const dealtIn = view.seats
+    .filter((s): s is SeatView => !!s && (s.inHand || s.hasHiddenCards || !!s.holeCards))
+    .map((s) => s.seat)
+    .sort((a, b) => ((a - button - 1 + seatCount) % seatCount) - ((b - button - 1 + seatCount) % seatCount));
+  const dealIndex = (seat: number) => Math.max(0, dealtIn.indexOf(seat));
+
   const board = view.hand?.board ?? view.lastHand?.board ?? [];
   // Stagger only cards that are new since the last render (a flop, or an all-in runout).
   const shownBoard = useRef<Card[]>([]);
@@ -77,11 +106,25 @@ export function TableView({ view }: { view: PlayerView }) {
   useEffect(() => {
     shownBoard.current = board;
   });
+
+  const pots = view.hand?.pots ?? [];
+  const seatName = (seat: number) => view.seats[seat]?.name ?? `Seat ${seat + 1}`;
+
   return (
     <div className="felt">
-      {others.map((s, i) => (
-        <Seat key={s?.seat ?? `empty-${i}`} seat={s} view={view} />
-      ))}
+      <div className={`opponents${compact ? ' compact' : ''}`}>
+        {opponents.length === 0 && <p className="muted waiting-seat">Waiting for players to join…</p>}
+        {opponents.map((s) => (
+          <Seat
+            key={s.seat}
+            seat={s}
+            view={view}
+            compact={compact}
+            dealIndex={dealIndex(s.seat)}
+            dealCount={dealtIn.length}
+          />
+        ))}
+      </div>
       <div className="center" aria-label="Community cards and pot">
         <div className="board">
           {Array.from({ length: 5 }, (_, i) =>
@@ -92,20 +135,30 @@ export function TableView({ view }: { view: PlayerView }) {
             ),
           )}
         </div>
-        <p className="pot">
+        <div className="pot">
           {view.hand ? (
             <>
-              Pot: <strong>{view.hand.pot.toLocaleString()}</strong>
-              <span className="street"> · {view.hand.street}</span>
+              <p>
+                Pot: <strong>{view.hand.pot.toLocaleString()}</strong>
+                <span className="street"> · {view.hand.street}</span>
+              </p>
+              {pots.length > 1 && (
+                <ul className="pot-breakdown" aria-label="Pots">
+                  {pots.map((p, i) => (
+                    <li key={i} title={`Eligible: ${p.eligibleSeats.map(seatName).join(', ')}`}>
+                      {i === 0 ? 'Main' : `Side ${i}`}: {p.amount.toLocaleString()}
+                      <span className="muted"> ({p.eligibleSeats.length} players)</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </>
-          ) : view.lastHand ? (
-            `Hand #${view.lastHand.handNumber} complete`
           ) : (
-            'No hand in progress'
+            <p>{view.lastHand ? `Hand #${view.lastHand.handNumber} complete` : 'No hand in progress'}</p>
           )}
-        </p>
+        </div>
       </div>
-      <Seat seat={you} view={view} />
+      <Seat seat={you} view={view} compact={false} dealIndex={dealIndex(you.seat)} dealCount={dealtIn.length} />
     </div>
   );
 }

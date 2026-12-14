@@ -49,6 +49,7 @@ function newTable(stacks: [number, number] = [1000, 1000], blinds: [number, numb
 }
 
 const act = (s: TableState, id: string, action: PlayerAction) => applyPlayerAction(s, id, action, NOW);
+const stacks = (s: TableState) => s.seats.filter(Boolean).map((x) => x!.stack);
 
 // Default board: no pair, no straight/flush possibilities for the hole cards below.
 const DRY_BOARD = ['2c', '7d', '9h', 'Js', '4c'];
@@ -177,7 +178,7 @@ describe('heads-up hand flow', () => {
     s = act(s, GUEST, { type: 'call' });
     expect(s.hand).toBeNull();
     expect(s.lastHand!.board).toEqual(DRY_BOARD);
-    expect(s.seats.map((x) => x!.stack)).toEqual([2000, 0]);
+    expect(stacks(s)).toEqual([2000, 0]);
     expect(s.status).toBe('ended');
   });
 
@@ -189,7 +190,7 @@ describe('heads-up hand flow', () => {
     s = act(s, GUEST, { type: 'call' });
     expect(s.lastHand!.refunds).toEqual([{ seat: 0, name: 'Hosty', amount: 700 }]);
     expect(s.lastHand!.awards[0].amount).toBe(600);
-    expect(s.seats.map((x) => x!.stack)).toEqual([1300, 0]);
+    expect(stacks(s)).toEqual([1300, 0]);
   });
 
   it('lets a short stack win only what it matched', () => {
@@ -197,7 +198,7 @@ describe('heads-up hand flow', () => {
     let s = startSession(newTable([1000, 300]), HOST, shortWins, NOW);
     s = act(s, HOST, { type: 'raise', amount: 500 });
     s = act(s, GUEST, { type: 'allIn' });
-    expect(s.seats.map((x) => x!.stack)).toEqual([700, 600]);
+    expect(stacks(s)).toEqual([700, 600]);
   });
 
   it('handles a big blind too short to cover the small blind', () => {
@@ -207,7 +208,7 @@ describe('heads-up hand flow', () => {
     expect(s.hand).toBeNull();
     expect(s.lastHand!.refunds).toEqual([{ seat: 0, name: 'Hosty', amount: 5 }]);
     expect(s.lastHand!.board).toHaveLength(5);
-    expect(s.seats.map((x) => x!.stack)).toEqual([1005, 0]);
+    expect(stacks(s)).toEqual([1005, 0]);
   });
 
   it('handles a small blind too short to post in full', () => {
@@ -215,7 +216,7 @@ describe('heads-up hand flow', () => {
     s = startSession(s, HOST, deck, NOW);
     expect(s.hand).toBeNull();
     expect(s.lastHand!.refunds).toEqual([{ seat: 1, name: 'Guest', amount: 15 }]);
-    expect(s.seats.map((x) => x!.stack)).toEqual([10, 995]);
+    expect(stacks(s)).toEqual([10, 995]);
   });
 
   it('lets the small blind only call or fold against a short all-in big blind', () => {
@@ -230,7 +231,7 @@ describe('heads-up hand flow', () => {
     });
     expect(() => act(s, HOST, { type: 'allIn' })).toThrow(EngineError);
     s = act(s, HOST, { type: 'call' });
-    expect(s.seats.map((x) => x!.stack)).toEqual([1015, 0]);
+    expect(stacks(s)).toEqual([1015, 0]);
   });
 
   it('splits tied pots', () => {
@@ -238,7 +239,7 @@ describe('heads-up hand flow', () => {
     let s = startSession(newTable(), HOST, tie, NOW);
     s = act(s, HOST, { type: 'allIn' });
     s = act(s, GUEST, { type: 'call' });
-    expect(s.seats.map((x) => x!.stack)).toEqual([1000, 1000]);
+    expect(stacks(s)).toEqual([1000, 1000]);
     expect(s.lastHand!.awards[0].winners.map((w) => w.amount)).toEqual([1000, 1000]);
     expect(s.status).toBe('running');
   });
@@ -257,11 +258,14 @@ describe('heads-up hand flow', () => {
 describe('table lifecycle', () => {
   const deck = stackedDeck({ button: ['Ah', 'Kh'], other: ['3s', '5d'], board: DRY_BOARD });
 
-  it('limits the table to two players and unique names', () => {
-    const s = createTable('t', { startingStack: 100, smallBlind: 1, bigBlind: 2 }, { playerId: 'a', name: 'Ann' });
+  it('limits the table to nine players with unique names, seated before play starts', () => {
+    let s = createTable('t', { startingStack: 100, smallBlind: 1, bigBlind: 2 }, { playerId: 'a', name: 'Ann' });
     expect(() => addPlayer(s, { playerId: 'b', name: 'ann' })).toThrow(/taken/);
-    const full = addPlayer(s, { playerId: 'b', name: 'Bob' }).state;
-    expect(() => addPlayer(full, { playerId: 'c', name: 'Cy' })).toThrow(/full/);
+    for (let i = 1; i < 9; i++) s = addPlayer(s, { playerId: `p${i}`, name: `P${i}` }).state;
+    expect(s.seats.every(Boolean)).toBe(true);
+    expect(() => addPlayer(s, { playerId: 'x', name: 'Extra' })).toThrow(/full/);
+    const started = startSession(addPlayer(createTable('t2', { startingStack: 100, smallBlind: 1, bigBlind: 2 }, { playerId: 'a', name: 'Ann' }), { playerId: 'b', name: 'Bob' }).state, 'a', fullDeck(), NOW);
+    expect(() => addPlayer(started, { playerId: 'c', name: 'Cy' })).toThrow(/already started/);
   });
 
   it('validates settings', () => {
@@ -347,7 +351,7 @@ describe('invariants over random legal play', () => {
           s = act(s, actor.playerId, options[rand(options.length)]);
         }
         expect(totalChips(s)).toBe(total);
-        for (const seat of s.seats) expect(seat!.stack).toBeGreaterThanOrEqual(0);
+        for (const seat of s.seats) if (seat) expect(seat.stack).toBeGreaterThanOrEqual(0);
       }
       expect(s.handsCompleted).toBeGreaterThan(0);
     }

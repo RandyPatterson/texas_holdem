@@ -29,10 +29,12 @@ export function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <a href="/" className="brand">
-          Private Hold'em
-        </a>
-        <span className="play-money">Play money only · no monetary value</span>
+        <div className="brand-block">
+          <a href="/" className="brand">
+            Private Hold'em
+          </a>
+          <span className="play-money">Play money only · no monetary value</span>
+        </div>
         <AnimationToggle />
       </header>
       <main>{match ? <TablePage invite={match[1]} /> : <CreateTablePage />}</main>
@@ -94,7 +96,7 @@ function CreateTablePage() {
   return (
     <form className="panel" onSubmit={submit}>
       <h1>Host a private table</h1>
-      <p className="muted">Heads-up preview: you and one friend, fixed blinds, no-limit Hold'em.</p>
+      <p className="muted">Invite 1 to 8 friends (2–9 players), fixed blinds, no-limit Hold'em. Everyone sits down before the host starts.</p>
       <div className="field">
         <label htmlFor="host-name">Your display name</label>
         <input id="host-name" required maxLength={MAX_NAME_LENGTH} value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />

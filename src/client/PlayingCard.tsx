@@ -65,7 +65,7 @@ const prefersReducedMotion = () => !animationsEnabled();
  * position face-down, then flips face-up once its value is known. If the value
  * arrives later (e.g. a showdown reveal), it flips in place.
  */
-export function DealtCard({ card, delay = 0 }: { card: Card | null; delay?: number }) {
+export function DealtCard({ card, delay = 0, small }: { card: Card | null; delay?: number; small?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   // Timing is fixed at mount so later re-renders do not restart the animation.
   const [mountDelay] = useState(() => (prefersReducedMotion() ? 0 : delay));
@@ -99,11 +99,11 @@ export function DealtCard({ card, delay = 0 }: { card: Card | null; delay?: numb
 
   const suit = card ? SUITS[card[1]] : null;
   return (
-    <span ref={ref} className="card3d" role="img" aria-label={card && faceUp ? cardLabel(card) : 'Face-down card'}>
+    <span ref={ref} className={`card3d${small ? ' small' : ''}`} role="img" aria-label={card && faceUp ? cardLabel(card) : 'Face-down card'}>
       <span className={`card3d-inner${faceUp ? ' face-up' : ''}`}>
-        <span className="card face back" aria-hidden="true" />
+        <span className={`card face back${small ? ' small' : ''}`} aria-hidden="true" />
         {card && suit && (
-          <span className={`card face front suit-${card[1]}`} aria-hidden="true">
+          <span className={`card face front suit-${card[1]}${small ? ' small' : ''}`} aria-hidden="true">
             <span className="rank">{card[0] === 'T' ? '10' : card[0]}</span>
             <span className="suit">{suit.symbol}</span>
           </span>

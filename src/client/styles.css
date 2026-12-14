@@ -34,11 +34,16 @@ body {
 
 .app-header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 4px 12px;
-  padding: 4px 4px 8px;
+  gap: 8px;
+  padding: 2px 4px 6px;
+}
+
+.brand-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .brand {
@@ -207,13 +212,6 @@ input[type='range'] {
   padding: 8px 10px;
 }
 
-.seat.empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-}
-
 .seat.to-act {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(245, 197, 66, 0.25);
@@ -299,6 +297,87 @@ input[type='range'] {
 
 .pot {
   margin: 8px 0 0;
+}
+
+.pot p {
+  margin: 0;
+}
+
+.pot-breakdown {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Opponent seats */
+.opponents {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.opponents.compact {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.waiting-seat {
+  text-align: center;
+  margin: 12px 0;
+}
+
+.seat.compact {
+  padding: 5px 6px;
+  border-radius: 10px;
+  min-width: 0;
+}
+
+.seat.compact .seat-head {
+  flex-direction: column;
+  gap: 0;
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.seat.compact .badges {
+  gap: 2px;
+  margin: 2px 0;
+  min-height: 18px;
+}
+
+.seat.compact .badge {
+  font-size: 0.65rem;
+  padding: 1px 4px;
+}
+
+.seat.compact .hole-cards {
+  gap: 3px;
+  flex-wrap: nowrap;
+  min-height: 40px;
+}
+
+.seat.compact .street-bet,
+.seat.compact .hand-desc {
+  font-size: 0.72rem;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seat.folded {
+  opacity: 0.6;
+}
+
+.badge-out {
+  background: #3a3a3a;
 }
 
 .street {
@@ -407,7 +486,13 @@ input[type='range'] {
   inset: 0;
   width: 100%;
   height: 100%;
+  margin: 0;
   backface-visibility: hidden;
+}
+
+.card3d.small {
+  width: 28px;
+  height: 40px;
 }
 
 .card.face.back {
@@ -450,8 +535,8 @@ input[type='range'] {
 
 .action-buttons {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 6px;
 }
 
 .raise {
@@ -558,33 +643,82 @@ details summary {
   padding-top: 4px;
 }
 
-/* Laptop: seats side by side around the board */
+/* Phone: keep your own seat to one row so it stays visible above the action bar. */
+@media (max-width: 719px) {
+  .felt {
+    padding: 8px;
+    gap: 8px;
+  }
+
+  .felt > .seat.you {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'head cards'
+      'badges cards'
+      'info cards';
+    column-gap: 8px;
+    align-items: start;
+  }
+
+  .felt > .seat.you .seat-head {
+    grid-area: head;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .felt > .seat.you .badges {
+    grid-area: badges;
+  }
+
+  .felt > .seat.you .hole-cards {
+    grid-area: cards;
+    align-self: center;
+  }
+
+  .felt > .seat.you .street-bet,
+  .felt > .seat.you .hand-desc {
+    grid-area: info;
+  }
+
+  .action-bar .btn {
+    padding: 6px 8px;
+  }
+}
+
+/* Laptop: wider felt, opponents in a grid above the board */
 @media (min-width: 720px) {
   .felt {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-areas:
-      'opp opp'
-      'center center'
-      'you you';
-    padding: 16px 20%;
+    padding: 16px 6%;
   }
 
-  .felt > .seat:first-child {
-    grid-area: opp;
+  .opponents.compact {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
   }
 
-  .felt > .center {
-    grid-area: center;
+  .felt > .seat.you {
+    width: min(100%, 520px);
+    margin: 0 auto;
   }
 
-  .felt > .seat:last-child {
-    grid-area: you;
+  .opponents:not(.compact) .seat {
+    width: min(100%, 520px);
+    margin: 0 auto;
   }
 
   .card,
   .card3d {
     width: 56px;
     height: 80px;
+  }
+
+  .card3d.small {
+    width: 34px;
+    height: 48px;
+  }
+
+  .seat.compact .name {
+    font-size: 0.9rem;
   }
 }

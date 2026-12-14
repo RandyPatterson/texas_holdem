@@ -23,8 +23,9 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(file = dbPath): Promise<{ server: AppServer; base: string }> {
+async function start(file = dbPath, extra: { commandsPer5s?: number } = {}): Promise<{ server: AppServer; base: string }> {
   const server = createAppServer({
+    ...extra,
     databasePath: file,
     allowedOrigins: [],
     cookieSecure: false,
@@ -161,12 +162,15 @@ describe('table HTTP API', () => {
     expect((await post(base, '/api/tables', { hostName: 'A'.repeat(21), startingStack: 100, smallBlind: 1, bigBlind: 2 })).status).toBe(400);
 
     const { inviteId, hostCookie } = await setupTable(base);
-    const third = await post(base, `/api/tables/${inviteId}/join`, { name: 'Third' });
-    expect(third.status).toBe(409);
-    expect(((await third.json()) as { error: string }).error).toMatch(/full/);
+    for (let i = 3; i <= 9; i++) {
+      expect((await post(base, `/api/tables/${inviteId}/join`, { name: `Player ${i}` })).status).toBe(201);
+    }
+    const tenth = await post(base, `/api/tables/${inviteId}/join`, { name: 'Tenth' });
+    expect(tenth.status).toBe(409);
+    expect(((await tenth.json()) as { error: string }).error).toMatch(/full/);
 
     const info = await (await fetch(`${base}/api/tables/${inviteId}`)).json();
-    expect(info).toMatchObject({ seatsTaken: 2, joinable: false, seated: false, message: 'This table is full.' });
+    expect(info).toMatchObject({ seatsTaken: 9, maxSeats: 9, joinable: false, seated: false, message: 'This table is full.' });
     const hostInfo = await (await fetch(`${base}/api/tables/${inviteId}`, { headers: { cookie: hostCookie } })).json();
     expect(hostInfo.seated).toBe(true);
 
@@ -319,7 +323,7 @@ describe('heads-up game over sockets', () => {
     expect(restored.status).toBe('paused');
     expect(restored.pauseReason).toBe('restart');
     expect(restored.hand).toEqual(beforeGuest.hand);
-    expect(restored.seats.map((s) => s!.stack)).toEqual(beforeGuest.seats.map((s) => s!.stack));
+    expect(restored.seats.filter(Boolean).map((s) => s!.stack)).toEqual(beforeGuest.seats.filter(Boolean).map((s) => s!.stack));
     expect(restored.seats[restored.youSeat]!.holeCards).toEqual(beforeGuest.seats[beforeGuest.youSeat]!.holeCards);
     expect(h.latest().seats[h.latest().youSeat]!.holeCards).toEqual(beforeHost.seats[beforeHost.youSeat]!.holeCards);
 
@@ -333,7 +337,7 @@ describe('heads-up game over sockets', () => {
     expect(g.latest().legalActions!.callAmount).toBe(40);
     expect(await g.send(player('fold'))).toMatchObject({ ok: true });
     const done = await h.waitFor((v) => v.handsCompleted === 1);
-    expect(done.seats.map((s) => s!.stack)).toEqual([1020, 980]);
+    expect(done.seats.filter(Boolean).map((s) => s!.stack)).toEqual([1020, 980]);
   });
 
   it('ends after the current hand and records final results once', async () => {
@@ -389,4 +393,103 @@ describe('backup and restore', () => {
     const res = await fetch(`${restoredServer.base}/api/tables/${inviteId}/results`, { headers: { cookie: guestCookie } });
     expect(((await res.json()) as ResultsResponse).hands).toHaveLength(1);
   });
+});
+
+describe('nine-player table', () => {
+  it('plays many hands with nine clients without skipped turns, stuck rounds, leaks, or duplicate settlement', async () => {
+    // Bots act instantly, far faster than the per-player limit intended for humans.
+    const { base, server } = await start(dbPath, { commandsPer5s: 1000 });
+    const created = await post(base, '/api/tables', { hostName: 'Seat0', startingStack: 1000, smallBlind: 5, bigBlind: 10 });
+    const { inviteId } = (await created.json()) as { inviteId: string };
+    const cookies = [cookieFrom(created)];
+    for (let i = 1; i < 9; i++) cookies.push(cookieFrom(await post(base, `/api/tables/${inviteId}/join`, { name: `Seat${i}` })));
+    const clients: Client[] = [];
+    for (const cookie of cookies) clients.push(await connect(base, inviteId, cookie));
+    await clients[0].waitFor((v) => v.seats.filter(Boolean).length === 9);
+    expect((await clients[0].send(host('start'))).ok).toBe(true);
+
+    let seed = 99;
+    const rand = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (((t ^ (t >>> 14)) >>> 0) / 4294967296 * n) | 0;
+    };
+    const maxVersion = () => Math.max(...clients.map((c) => c.latest().version));
+    const synced = async () => {
+      const v = maxVersion();
+      await Promise.all(clients.map((c) => c.waitFor((x) => x.version >= v)));
+    };
+
+    let actions = 0;
+    while (clients[0].latest().handsCompleted < 15 && clients[0].latest().status === 'running') {
+      await synced();
+      const view = clients[0].latest();
+      if (!view.hand) {
+        await clients[0].waitFor((v) => !!v.hand || v.status !== 'running');
+        continue;
+      }
+      // Exactly one seated client may act, and it is the seat the table says is to act.
+      const actors = clients.filter((c) => c.latest().legalActions);
+      expect(actors).toHaveLength(1);
+      const actor = actors[0];
+      expect(actor.latest().youSeat).toBe(view.hand.toActSeat);
+      const legal = actor.latest().legalActions!;
+      const options: CommandPayload[] = [];
+      if (legal.canFold && rand(4) === 0) options.push(player('fold'));
+      if (legal.canCheck) options.push(player('check'));
+      if (legal.canCall) options.push(player('call'));
+      if (legal.raise && rand(3) === 0) options.push(player('raise', legal.raise.min));
+      const result = await actor.send(options[rand(options.length)]);
+      if (!result.ok) throw new Error(`rejected: ${JSON.stringify(result)} after ${actions} actions`);
+      actions++;
+      expect(actions).toBeLessThan(2000);
+    }
+    await synced();
+    const final = clients[0].latest();
+    expect(final.handsCompleted).toBe(15);
+
+    // Chips are conserved across every seat.
+    const total = final.seats.reduce((sum, s) => sum + (s?.stack ?? 0), 0) + (final.hand?.pot ?? 0);
+    expect(total).toBe(9000);
+
+    // Each hand settled exactly once, with awards matching the saved summaries.
+    const hands = server.db.prepare('SELECT hand_number, summary_json FROM hands ORDER BY hand_number').all() as {
+      hand_number: number;
+      summary_json: string;
+    }[];
+    expect(hands.map((h) => h.hand_number)).toEqual(Array.from({ length: final.handsCompleted }, (_, i) => i + 1));
+    const awarded = server.db.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM hand_awards WHERE kind = 'pot'").get() as { n: number };
+    const summaryTotal = hands.reduce(
+      (sum, h) => sum + (JSON.parse(h.summary_json) as { awards: { amount: number }[] }).awards.reduce((a, p) => a + p.amount, 0),
+      0,
+    );
+    expect(awarded.n).toBe(summaryTotal);
+
+    // No client ever saw another seat's hole cards while that hand was live.
+    const ownCards = new Map<string, string[]>(); // `${hand}:${seat}` -> cards
+    const liveViews = clients.map((c) =>
+      c.payloads
+        .filter((p) => p.startsWith('state:'))
+        .map((p) => (JSON.parse(p.slice('state:'.length)) as PlayerView[])[0])
+        .filter((v) => v.hand),
+    );
+    liveViews.forEach((views) =>
+      views.forEach((v) => {
+        const own = v.seats[v.youSeat]!.holeCards;
+        if (own) ownCards.set(`${v.hand!.handNumber}:${v.youSeat}`, own);
+      }),
+    );
+    liveViews.forEach((views) =>
+      views.forEach((v) => {
+        const raw = JSON.stringify({ ...v, lastHand: null });
+        for (const [key, cards] of ownCards) {
+          const [hand, seat] = key.split(':').map(Number);
+          if (hand !== v.hand!.handNumber || seat === v.youSeat) continue;
+          for (const c of cards) expect(raw).not.toContain(`"${c}"`);
+        }
+      }),
+    );
+    expect(ownCards.size).toBeGreaterThan(9 * Math.min(final.handsCompleted, 3));
+  }, 60000);
 });

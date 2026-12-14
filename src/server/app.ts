@@ -19,6 +19,8 @@ export interface AppServer {
 
 type Options = Pick<ServerConfig, 'databasePath' | 'allowedOrigins' | 'cookieSecure' | 'trustProxy' | 'nextHandDelayMs' | 'clientDir'> & {
   log?: (message: string) => void;
+  /** Player commands allowed per 5-second window (abuse protection; humans act far slower). */
+  commandsPer5s?: number;
 };
 
 /** Simple fixed-window limiter keyed by client address. */
@@ -176,7 +178,7 @@ export function createAppServer(options: Options): AppServer {
 
   io.on('connection', (socket: Socket) => {
     const { tableId, playerId } = socket.data as { tableId: string; playerId: string };
-    const commandLimit = rateLimiter(20, 5_000);
+    const commandLimit = rateLimiter(options.commandsPer5s ?? 20, 5_000);
     const conn = {
       emit: (event: string, payload?: unknown) => void socket.emit(event, payload),
       disconnect: () => void socket.disconnect(true),

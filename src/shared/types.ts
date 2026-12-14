@@ -123,6 +123,8 @@ export interface HandView {
   street: Street;
   board: Card[];
   pot: number;
+  /** Main pot then side pots, from chips collected on earlier streets. Current bets sit in front of seats. */
+  pots: { amount: number; eligibleSeats: number[] }[];
   currentBet: number;
   toActSeat: number | null;
   smallBlindSeat: number;
@@ -177,5 +179,5 @@ export interface TableInfoResponse {
   message: string | null;
 }
 
-export const MAX_SEATS_PHASE1 = 2;
+export const MAX_SEATS = 9;
 export const MAX_NAME_LENGTH = 20;

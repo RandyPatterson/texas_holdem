@@ -11,6 +11,7 @@ import {
   resumeTable,
   startNextHand,
   startSession,
+  upgradeState,
   type TableState,
 } from '../engine/game';
 import { projectPlayerView } from '../engine/view';
@@ -25,7 +26,7 @@ import type {
   TableInfoResponse,
   TableSettings,
 } from '../shared/types';
-import { MAX_NAME_LENGTH, MAX_SEATS_PHASE1 } from '../shared/types';
+import { MAX_NAME_LENGTH } from '../shared/types';
 import { hashCredential, newCredential, randomId } from './auth';
 import type { DB } from './db';
 
@@ -204,14 +205,14 @@ export class TableService {
     let message: string | null = null;
     if (!seated) {
       if (state.status === 'ended') message = 'This session has ended.';
-      else if (seatsTaken >= MAX_SEATS_PHASE1) message = 'This table is full.';
+      else if (seatsTaken >= state.seats.length) message = 'This table is full.';
       else if (state.status !== 'waiting') message = 'This game has already started.';
     }
     return {
       status: state.status,
       settings: { ...state.settings },
       seatsTaken,
-      maxSeats: MAX_SEATS_PHASE1,
+      maxSeats: state.seats.length,
       joinable: !seated && message === null,
       seated,
       message,
@@ -442,13 +443,9 @@ export class TableService {
       .prepare('SELECT state_json, state_version, engine_schema_version FROM game_tables WHERE id = ?')
       .get(tableId) as { state_json: string; state_version: number; engine_schema_version: number } | undefined;
     if (!row) throw new RequestError(404, 'Table not found');
-    if (row.engine_schema_version !== ENGINE_SCHEMA_VERSION) {
-      // Fail safely rather than starting a replacement hand from an unknown snapshot.
-      throw new Error(
-        `Saved game uses engine schema ${row.engine_schema_version}; this server supports ${ENGINE_SCHEMA_VERSION}`,
-      );
-    }
-    const state = JSON.parse(row.state_json) as TableState;
+    // Older snapshots are upgraded explicitly; unknown versions throw rather than
+    // starting a replacement hand.
+    const state = upgradeState(JSON.parse(row.state_json), row.engine_schema_version);
     if (state.version !== row.state_version) throw new Error('Saved game state version mismatch');
     this.states.set(tableId, state);
     return state;
@@ -494,11 +491,12 @@ export class TableService {
       extra?.();
       const updated = this.db
         .prepare(
-          `UPDATE game_tables SET state_json = ?, status = ?, state_version = ?, updated_at = ?,
+          `UPDATE game_tables SET state_json = ?, status = ?, state_version = ?, engine_schema_version = ?, updated_at = ?,
              ended_at = CASE WHEN ? = 'ended' THEN COALESCE(ended_at, ?) ELSE ended_at END
            WHERE id = ? AND state_version = ?`,
         )
-        .run(JSON.stringify(committed), committed.status, committed.version, now, committed.status, now, tableId, prev.version);
+        .run(JSON.stringify(committed), committed.status, committed.version, ENGINE_SCHEMA_VERSION, now,
+          committed.status, now, tableId, prev.version);
       if (updated.changes !== 1) throw new Error('Table state changed concurrently');
 
       this.db

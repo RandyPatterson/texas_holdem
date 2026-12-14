@@ -1,5 +1,5 @@
 import type { PlayerView, SeatView } from '../shared/types';
-import { legalActionsFor, type TableState } from './game';
+import { buildPots, legalActionsFor, type TableState } from './game';
 
 /**
  * Project the authoritative state into what one player may see. This is the
@@ -40,7 +40,10 @@ export function projectPlayerView(
   let notice: string | null = null;
   const occupied = state.seats.filter(Boolean).length;
   if (state.status === 'waiting') {
-    notice = occupied < 2 ? 'Waiting for a second player to join.' : 'Waiting for the host to start the game.';
+    notice =
+      occupied < 2
+        ? 'Waiting for at least one more player to join.'
+        : `${occupied} of ${state.seats.length} seats taken. Waiting for the host to start the game.`;
   } else if (state.status === 'paused') {
     const missing = state.seats.filter((s) => s && !connected(s.playerId)).map((s) => s!.name);
     const why =
@@ -71,6 +74,9 @@ export function projectPlayerView(
           street: hand.street,
           board: [...hand.board],
           pot: hand.players.reduce((sum, p) => sum + p.contribution, 0),
+          pots: buildPots(
+            hand.players.map((p) => ({ seat: p.seat, contribution: p.contribution - p.streetBet, folded: p.folded })),
+          ),
           currentBet: hand.currentBet,
           toActSeat: hand.toActSeat,
           smallBlindSeat: hand.smallBlindSeat,

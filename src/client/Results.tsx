@@ -19,6 +19,11 @@ export function HandSummaryView({ hand }: { hand: HandSummary }) {
       <ul className="awards">
         {hand.awards.map((a) => (
           <li key={a.potIndex}>
+            {hand.awards.length > 1 && (
+              <strong>
+                {a.potIndex === 0 ? 'Main pot' : `Side pot ${a.potIndex}`} ({a.amount.toLocaleString()}):{' '}
+              </strong>
+            )}
             {a.winners.map((w) => `${w.name} wins ${w.amount.toLocaleString()}`).join(' · ')}
             {a.handDescription ? ` with ${a.handDescription.toLowerCase()}` : ''}
             {a.winners.length > 1 ? ' (split pot)' : ''}

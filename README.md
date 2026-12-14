@@ -3,8 +3,9 @@
 Private, play-money, no-limit Texas Hold'em for friends, played from phone and laptop browsers.
 See [PRD.md](./PRD.md) for requirements and [PLAN.md](./PLAN.md) for the phased plan.
 
-**Current scope: Phase 1 — basic heads-up game (complete, approved 2026-12-14).** Two players, fixed blinds, server-authoritative
-rules, private cards, SQLite persistence, refresh/reconnect, and restart recovery into a host-resumed pause.
+**Current scope: Phase 2 — full multiplayer table (implemented, pending review).** 2–9 players, fixed blinds,
+multiway betting with side pots and short all-ins, server-authoritative rules, private cards, SQLite persistence,
+refresh/reconnect, and restart recovery into a host-resumed pause. Phase 1 (heads-up) was approved 2026-12-14.
 
 ## Quick start
 
@@ -18,7 +19,7 @@ npm run build      # typecheck + production client build (dist/client)
 NODE_ENV=production npm start   # serves API, sockets and the built client on $PORT
 ```
 
-Open the app, create a table, and share the invite link. Testing two players on one machine needs
+Open the app, create a table, and share the invite link. Testing several players on one machine needs
 separate cookie jars (e.g. one normal and one private window, or `localhost` vs `127.0.0.1`).
 
 ## Layout
@@ -26,13 +27,13 @@ separate cookie jars (e.g. one normal and one private window, or `localhost` vs 
 | Path | Responsibility |
 | --- | --- |
 | `src/shared/types.ts` | Serializable commands and player views shared by client and server. No private state. |
-| `src/engine/` | Pure rules engine: cards/shuffle, hand evaluator, heads-up hand state machine, settlement, player-view projection. No I/O; deck and time are injected. |
+| `src/engine/` | Pure rules engine: cards/shuffle, hand evaluator, 2–9 player hand state machine (blinds, raise rights, side pots), settlement, player-view projection. No I/O; deck and time are injected. |
 | `src/server/tableService.ts` | Authoritative command pipeline: validate → dedupe → transition → one SQLite transaction → broadcast filtered views. |
 | `src/server/app.ts` | Express HTTP API, Socket.IO, cookie auth, origin checks, rate limits, security headers. |
 | `src/server/db.ts` | SQLite connection settings and explicit, append-only migrations. |
 | `src/server/backup.ts` | Online backup, verification and restore. |
 | `src/client/` | React UI (table, betting controls, host controls, hand summary, session results). |
-| `tests/` | Vitest suites. |
+| `tests/` | Vitest suites: `engine` (heads-up rules), `multiway` (2–9 players, side pots, raise rights, generated play), `server` (HTTP/sockets/SQLite, including a nine-client game). |
 
 ## Configuration
 
@@ -84,16 +85,33 @@ survives a process crash or power loss on a filesystem that honors fsync.
 - **Seats:** joining sets an `HttpOnly`, `SameSite=Strict` cookie holding a 256-bit credential; only its
   SHA-256 hash is stored. Opening the seat elsewhere revokes the previous connection. Losing the cookie
   means the seat cannot be reclaimed (by design for the MVP).
-- **Button (proposed convention):** first hand's button is the host's seat, then it alternates.
-  Heads-up, the button posts the small blind, acts first preflop and last postflop.
-- **Short blinds / all-ins:** short stacks post what they have; uncalled excess is returned; when no
-  further betting is possible, the board runs out automatically.
+- **Button and blinds (decided):** simple moving button. The first hand's button is the lowest
+  occupied seat (the host); afterwards it moves to the next seat with chips. With 3+ players the next two funded
+  seats post the small and big blind; heads-up (including when a table shrinks to two), the button posts the small
+  blind, acts first preflop and last postflop. There is no dead button, so a player may occasionally skip a blind
+  when someone busts.
+- **Turn order:** preflop starts left of the big blind, later streets left of the button; folded and all-in
+  players are skipped.
+- **Raises:** a raise is a total ("raise to"). The minimum raise repeats the last full raise increment (at least
+  the big blind). An all-in for less than a full raise does not reopen betting for players who already acted, unless
+  the total raised since their last action (short all-ins add up) reaches a full raise. Players yet to act may always
+  raise.
+- **Short big blind (decided):** the price to play is always the full big blind. If the big blind player can't cover
+  it, they are all-in for what they have and can only win that much from each caller; the rest goes to a side pot.
+  Exception: if fewer than two players can still bet (e.g. heads-up against the short big blind), the call is only
+  what was actually posted, since nobody could contest more.
+- **Short blinds / all-ins / pots:** short stacks post what they have; uncalled excess is returned to the single
+  largest bettor; when no further betting is possible, the board runs out automatically. Main and side pots are built
+  from each player's total contribution; folded players' chips stay in the pots but they cannot win. Each pot is
+  compared separately, ties split evenly, and odd chips go to tied winners clockwise from the button.
+  Saved results record every pot, its eligible seats, and its awards.
 - **Reveals (proposed policy):** at showdown all live hands are revealed. Folded hands and the winner of an
   uncontested pot are never revealed. Each player can still see their own cards from the last hand.
 - **Disconnects:** any disconnect during play pauses the table. The host resumes once everyone is back;
   there is no turn timer yet (phase 4). A paused game may stay paused indefinitely.
 - **Restart:** unfinished games load into a "restored after restart" pause; the host resumes.
-  Snapshots from a different engine schema version fail safely instead of being replaced.
+  Older engine snapshots are upgraded explicitly (phase 1 schema 1 → 2); unknown versions fail safely instead of
+  being replaced. Phase 1 tables keep their two seats; new tables have nine.
 - **Session end:** the host can end immediately between hands or after the current hand; the session also
   ends when a player has no chips. Final results (initial allocation, closing stack, net) must sum to zero.
 - **Hand evaluator:** application-owned (`src/engine/evaluator.ts`) and covered by fixtures, rather than
@@ -103,4 +121,5 @@ survives a process crash or power loss on a filesystem that honors fsync.
 
 ### Intentional limits (see PLAN.md)
 
-Exactly two players; no rebuys, sit-out, seat replacement, turn timers, or detailed history browser.
+Everyone sits down before the host starts (no joining mid-session); no rebuys, sit-out, seat replacement, turn
+timers, or detailed history browser. Disconnects still pause the table until the host resumes.

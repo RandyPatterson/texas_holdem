@@ -11,12 +11,12 @@ import type {
   TableSettings,
   TableStatus,
 } from '../shared/types';
-import { MAX_SEATS_PHASE1 } from '../shared/types';
+import { MAX_SEATS } from '../shared/types';
 import { assertValidDeck } from './cards';
 import { compareRanks, evaluateHand, type HandRank } from './evaluator';
 
-/** Bump when the persisted TableState shape changes incompatibly. */
-export const ENGINE_SCHEMA_VERSION = 1;
+/** Bump when the persisted TableState shape changes; add an upgrade step in upgradeState. */
+export const ENGINE_SCHEMA_VERSION = 2;
 
 export type EngineErrorCode = 'illegal' | 'forbidden' | 'invalid';
 
@@ -45,6 +45,8 @@ export interface HandPlayer {
   folded: boolean;
   allIn: boolean;
   actedThisStreet: boolean;
+  /** The street's bet level when this player last acted; decides whether betting reopened for them. */
+  actedBetLevel: number;
 }
 
 export interface HandState {
@@ -90,6 +92,22 @@ export interface PlayerIdentity {
 
 const clone = <T>(value: T): T => structuredClone(value);
 
+/** Bring a saved state up to the current engine schema. Unknown versions fail safely. */
+export function upgradeState(raw: unknown, fromVersion: number): TableState {
+  const state = raw as TableState;
+  if (fromVersion === 1) {
+    // v2 adds per-player raise rights. v1 hands were heads-up, where a player who had
+    // acted always stood at the current bet level.
+    for (const p of state.hand?.players ?? []) p.actedBetLevel = p.actedThisStreet ? p.streetBet : 0;
+    state.engineSchemaVersion = 2;
+    fromVersion = 2;
+  }
+  if (fromVersion !== ENGINE_SCHEMA_VERSION) {
+    throw new Error(`Saved game uses engine schema ${fromVersion}; this server supports ${ENGINE_SCHEMA_VERSION}`);
+  }
+  return state;
+}
+
 export function validateSettings(settings: TableSettings): void {
   const { startingStack, smallBlind, bigBlind } = settings;
   for (const [name, value] of Object.entries(settings)) {
@@ -103,7 +121,7 @@ export function validateSettings(settings: TableSettings): void {
 
 export function createTable(tableId: string, settings: TableSettings, host: PlayerIdentity): TableState {
   validateSettings(settings);
-  const seats: (SeatState | null)[] = Array.from({ length: MAX_SEATS_PHASE1 }, () => null);
+  const seats: (SeatState | null)[] = Array.from({ length: MAX_SEATS }, () => null);
   seats[0] = {
     seat: 0,
     playerId: host.playerId,
@@ -248,9 +266,9 @@ function dealHand(state: TableState, deck: Card[], now: string): TableState {
   const buttonSeat =
     state.buttonSeat === null ? funded[0].seat : (nextSeat(seatCount, state.buttonSeat, isFunded) as number);
 
-  // Heads-up: the button posts the small blind and the other player the big blind.
-  const smallBlindSeat = buttonSeat;
-  const bigBlindSeat = nextSeat(seatCount, buttonSeat, isFunded) as number;
+  // Heads-up the button posts the small blind; otherwise the blinds are the next two funded seats.
+  const smallBlindSeat = funded.length === 2 ? buttonSeat : (nextSeat(seatCount, buttonSeat, isFunded) as number);
+  const bigBlindSeat = nextSeat(seatCount, smallBlindSeat, isFunded) as number;
 
   const hand: HandState = {
     handNumber: state.handsCompleted + 1,
@@ -271,6 +289,7 @@ function dealHand(state: TableState, deck: Card[], now: string): TableState {
       folded: false,
       allIn: false,
       actedThisStreet: false,
+      actedBetLevel: 0,
     })),
     currentBet: 0,
     minRaiseIncrement: state.settings.bigBlind,
@@ -288,7 +307,11 @@ function dealHand(state: TableState, deck: Card[], now: string): TableState {
   const bb = Math.min(state.settings.bigBlind, tableSeat(state, bigBlindSeat).stack);
   commitChips(state, hand, bigBlindSeat, bb);
   record(state, hand, bigBlindSeat, 'bigBlind', bb);
-  hand.currentBet = Math.max(...hand.players.map((p) => p.streetBet));
+  const posted = Math.max(...hand.players.map((p) => p.streetBet));
+  // The price to play is always the full big blind, even when the big blind is short;
+  // the short player can only win what they posted. If fewer than two players can still
+  // bet, nobody could contest chips above what was posted, so the call stays at that level.
+  hand.currentBet = canStillBet(hand).length >= 2 ? Math.max(posted, state.settings.bigBlind) : posted;
 
   // Deal one card at a time, starting left of the button.
   const dealOrder: number[] = [];
@@ -362,6 +385,7 @@ function dealNextStreet(hand: HandState): void {
   for (const p of hand.players) {
     p.streetBet = 0;
     p.actedThisStreet = false;
+    p.actedBetLevel = 0;
   }
   hand.currentBet = 0;
   hand.minRaiseIncrement = 0;
@@ -391,9 +415,13 @@ export function legalActionsFor(state: TableState, playerId: string): LegalActio
   const canCheck = owed <= 0;
   const opponentsCanRespond = canStillBet(hand).some((p) => p.seat !== player.seat);
 
+  const increment = Math.max(hand.minRaiseIncrement, state.settings.bigBlind);
+  // Betting is reopened for a player who already acted only by facing at least a full
+  // raise since then; short all-ins count cumulatively.
+  const hasRaiseRight = !player.actedThisStreet || hand.currentBet - player.actedBetLevel >= increment;
+
   let raise: LegalActions['raise'] = null;
-  if (opponentsCanRespond && stack > owed) {
-    const increment = Math.max(hand.minRaiseIncrement, state.settings.bigBlind);
+  if (opponentsCanRespond && hasRaiseRight && stack > owed) {
     const maxTo = player.streetBet + stack;
     const minTo = Math.min(hand.currentBet + increment, maxTo);
     raise = { min: minTo, max: maxTo };
@@ -431,13 +459,9 @@ export function applyPlayerAction(
     const increment = raiseTo - hand.currentBet;
     const added = raiseTo - player.streetBet;
     commitChips(next, hand, seat, added);
-    if (increment >= Math.max(hand.minRaiseIncrement, next.settings.bigBlind)) {
-      // Full raise reopens betting for everyone else.
-      hand.minRaiseIncrement = increment;
-      for (const p of hand.players) if (p.seat !== seat) p.actedThisStreet = false;
-    }
+    // Only a full raise sets the new minimum increment; a short all-in does not.
+    if (increment >= Math.max(hand.minRaiseIncrement, next.settings.bigBlind)) hand.minRaiseIncrement = increment;
     hand.currentBet = Math.max(hand.currentBet, raiseTo);
-    player.actedThisStreet = true;
     record(next, hand, seat, type, added);
   };
 
@@ -445,18 +469,15 @@ export function applyPlayerAction(
     case 'fold':
       if (!legal.canFold) throw new EngineError('illegal', 'You can check instead of folding');
       player.folded = true;
-      player.actedThisStreet = true;
       record(next, hand, seat, 'fold', 0);
       break;
     case 'check':
       if (!legal.canCheck) throw new EngineError('illegal', 'You cannot check facing a bet');
-      player.actedThisStreet = true;
       record(next, hand, seat, 'check', 0);
       break;
     case 'call':
       if (!legal.canCall) throw new EngineError('illegal', 'There is nothing to call');
       commitChips(next, hand, seat, legal.callAmount);
-      player.actedThisStreet = true;
       record(next, hand, seat, 'call', legal.callAmount);
       break;
     case 'raise': {
@@ -477,7 +498,6 @@ export function applyPlayerAction(
         // All-in for no more than the call amount.
         const added = legal.allInTo - player.streetBet;
         commitChips(next, hand, seat, added);
-        player.actedThisStreet = true;
         record(next, hand, seat, 'allIn', added);
       } else {
         doRaise(legal.allInTo, 'allIn');
@@ -487,6 +507,8 @@ export function applyPlayerAction(
     default:
       throw new EngineError('invalid', 'Unknown action');
   }
+  player.actedThisStreet = true;
+  player.actedBetLevel = hand.currentBet;
   return advance(next, now);
 }
 

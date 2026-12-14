@@ -11,7 +11,7 @@ This is a proposed implementation sequence for `PRD.md`. Early phases are contro
 | Phase | Status | Playable outcome | Main complexity introduced |
 | --- | --- | --- | --- |
 | 1. Basic heads-up game | **Complete** (approved 2026-12-14) | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
-| 2. Full multiplayer table | Not started | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
+| 2. Full multiplayer table | **Implemented** — pending review | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
 | 3. Complete friends session | Not started | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
 | 4. Resilient hosted release | Not started | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
 
@@ -90,6 +90,8 @@ Carried forward:
 
 ## Phase 2: Full Multiplayer Table and Poker Edge Cases
 
+**Status: Implemented — pending review.** See [Phase 2 Implementation Record](#phase-2-implementation-record).
+
 Depends on: phase 1.
 
 ### Goal
@@ -121,6 +123,26 @@ Expand from heads-up play to a correct 2-9-player game, including the betting si
 - Generated legal action sequences preserve total chips, unique cards, nonnegative stacks, and eligible payouts.
 - Complete a nine-player browser scenario without skipped turns, stuck betting rounds, or duplicate settlement.
 - Nine-seat play remains usable on the specified phone and laptop viewports.
+
+### Phase 2 Implementation Record
+
+Implemented 2026-12-14; awaiting approval. Rules and conventions are documented in [README.md](./README.md).
+
+Exit gate evidence:
+
+- Main and side pots with different winners (three unequal stacks), multiple all-ins with a folded contributor, a tied side pot, odd-chip allocation clockwise from the button, and multiway uncalled excess are covered by fixed scenarios in `tests/multiway.test.ts`.
+- Re-raise rights: a short all-in does not reopen betting for players who already acted; players yet to act may raise; short all-ins that add up to a full raise do reopen betting.
+- Generated play across every table size from 2 to 9 (60 sessions, 200+ hands, including 20+ side-pot hands and split pots) preserves total chips, unique cards, and nonnegative stacks, and pays only eligible, non-folded players with pot totals equal to contributions.
+- Nine authenticated socket clients played 15 hands against the real server with exactly one legal actor at a time (always the seat the table reports), no private-card leaks to any of the eight opponents, conserved chips, and one saved settlement per hand.
+- Browser: host plus eight scripted players completed four hands, including a nine-way all-in that produced a main pot and five side pots, two split. Every award was checked by hand, and the database held exactly one settlement per hand with final results summing to zero. With eight opponents, the player's own cards stay visible above the action bar at 360 x 640 and 1366 x 768 with no horizontal scrolling and 44 px touch targets.
+- All 48 automated tests pass (`npm test`), including the unchanged phase 1 heads-up suite.
+
+Changes beyond the plan's steps:
+
+- Engine snapshot schema 2 (per-player raise rights) with an explicit upgrade from phase 1 snapshots; existing phase 1 tables (verified against a copy of the live database) load and keep their two seats.
+- The per-player command rate limit is configurable for automated multi-client tests; the production default is unchanged.
+
+Conventions decided 2026-12-14: simple moving button with no dead button; the price to play is always the full big blind, with a short big blind all-in for what they have (the excess forms a side pot), except when fewer than two players can still bet.
 
 ## Phase 3: Session Management and Saved Results
 
