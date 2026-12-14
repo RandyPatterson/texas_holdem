@@ -141,7 +141,7 @@ Changes beyond the plan's steps:
 
 - Engine snapshot schema 2 (per-player raise rights) with an explicit upgrade from phase 1 snapshots; existing phase 1 tables (verified against a copy of the live database) load and keep their two seats.
 - The per-player command rate limit is configurable for automated multi-client tests; the production default is unchanged.
-- Sound effects (requested during review): synthesized deal, flip, chip, check, fold, all-in, win, turn-ding, join, pause/resume, error, and session-end sounds with an on/off toggle; after money enters the pot the turn passes only after the chip sound plus 0.5 s. A 2-second winner banner with loud applause and a quieter crowd "Yeah!" plays when a pot is awarded. The event-to-sound mapping and turn pacing are unit-tested.
+- Sound effects (requested during review): synthesized deal, flip, chip, check, fold, all-in, win, turn-ding, join, pause/resume, error, and session-end sounds with an on/off toggle; after money enters the pot the turn passes only after the chip sound plus 0.5 s. A 5-second winner banner with loud applause and a quieter crowd "Yeah!" plays when a pot is awarded. The event-to-sound mapping and turn pacing are unit-tested.
 - Showdown privacy option (requested during review): each player can turn off "Show my hand at showdown"; their losing hands are then mucked server-side, while any pot winner is always shown.
 - Bug fix (reported during review): after a disconnect pause, play now resumes automatically once every participant is back instead of waiting for the host, and busted players no longer pause or block the table. A pause after a server restart still requires the host to resume.
 

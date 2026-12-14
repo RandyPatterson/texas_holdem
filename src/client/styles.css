@@ -729,7 +729,7 @@ details summary {
   }
 }
 
-/* Winner banner: centred over the table for two seconds. */
+/* Winner banner: centred over the table for 5 seconds (WIN_BANNER_MS). */
 .win-banner {
   position: fixed;
   inset: 0;
@@ -749,7 +749,7 @@ details summary {
   text-align: center;
   max-width: min(92vw, 520px);
   box-shadow: 0 0 0 6px rgba(245, 197, 66, 0.2), 0 12px 40px rgba(0, 0, 0, 0.6);
-  animation: win-pop 2000ms ease-out both;
+  animation: win-pop 5000ms ease-out both;
 }
 
 .win-trophy {
@@ -771,19 +771,20 @@ details summary {
   font-variant-numeric: tabular-nums;
 }
 
+/* Timed for 5 s: pop in over ~0.25 s, hold, fade out over the last ~0.4 s. */
 @keyframes win-pop {
   0% {
     opacity: 0;
     transform: scale(0.6);
   }
-  12% {
+  5% {
     opacity: 1;
     transform: scale(1.08);
   }
-  20% {
+  8% {
     transform: scale(1);
   }
-  85% {
+  92% {
     opacity: 1;
   }
   100% {

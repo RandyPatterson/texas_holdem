@@ -3,14 +3,14 @@ import type { HandSummary, PlayerView } from '../shared/types';
 import { soundsSuppressed } from './sound';
 import { winDelayMs } from './soundCues';
 
-export const WIN_BANNER_MS = 2000;
+export const WIN_BANNER_MS = 5000;
 
 interface Banner {
   hand: HandSummary;
   youSeat: number;
 }
 
-/** Shows the winners of a just-settled hand for two seconds, when the pot is awarded. */
+/** Shows the winners of a just-settled hand for WIN_BANNER_MS, starting when the pot is awarded. */
 export function useWinBanner(view: PlayerView | null): Banner | null {
   const [banner, setBanner] = useState<Banner | null>(null);
   const previous = useRef<PlayerView | null>(null);
@@ -60,7 +60,7 @@ export function WinBanner({ banner }: { banner: Banner | null }) {
   const description = banner.hand.awards[0]?.handDescription;
   return (
     <div className="win-banner" role="status" aria-live="assertive">
-      <div className="win-banner-card">
+      <div className="win-banner-card" style={{ animationDuration: `${WIN_BANNER_MS}ms` }}>
         <div className="win-trophy" aria-hidden="true">
           🏆
         </div>
