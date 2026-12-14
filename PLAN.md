@@ -8,12 +8,12 @@ This is a proposed implementation sequence for `PRD.md`. Early phases are contro
 
 ### Phase Summary
 
-| Phase | Playable outcome | Main complexity introduced |
-| --- | --- | --- |
-| 1. Basic heads-up game | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
-| 2. Full multiplayer table | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
-| 3. Complete friends session | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
-| 4. Resilient hosted release | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
+| Phase | Status | Playable outcome | Main complexity introduced |
+| --- | --- | --- | --- |
+| 1. Basic heads-up game | **Complete** (approved 2026-12-14) | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
+| 2. Full multiplayer table | Not started | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
+| 3. Complete friends session | Not started | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
+| 4. Resilient hosted release | Not started | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
 
 ### Foundations That Are Not Deferred
 
@@ -28,6 +28,8 @@ This is a proposed implementation sequence for `PRD.md`. Early phases are contro
 - Add focused automated checks as behavior is introduced, rather than deferring correctness to phase 4.
 
 ## Phase 1: Basic Heads-Up Game
+
+**Status: Complete — approved 2026-12-14.** See [Phase 1 Completion Record](#phase-1-completion-record).
 
 ### Goal
 
@@ -63,6 +65,28 @@ Two people can open a link on separate devices, play complete no-limit Hold'em h
 - Repeating an accepted command does not repeat its bet or payout.
 - Completed results survive restart and reconcile with initial chip allocations.
 - The two-seat UI is usable at the PRD's phone and laptop viewport sizes.
+
+### Phase 1 Completion Record
+
+Approved 2026-12-14. Implementation and run instructions are in [README.md](./README.md).
+
+Exit gate evidence:
+
+- Automated: 33 Vitest scenarios (`npm test`) covering heads-up action order, minimum raises, all-in runouts, unequal-stack refunds, short small/big blinds, tied payouts, chip-conservation invariants over generated play, evaluator fixtures, payload privacy over live sockets, duplicate and stale commands, disconnect pause/resume, seat takeover, restart into a recovery pause, end-after-hand results, and backup/restore into a clean server.
+- Browser: two independent sessions played showdown and uncontested hands at 360 x 640 and 1366 x 768 without horizontal scrolling; refresh restored the same seat and cards; a real server restart restored the exact hand, balances, and results into a host-resumed pause.
+- Operations: online backup and restore scripts exercised against a live database; container image built and verified to persist data across restarts.
+
+Decisions made during phase 1:
+
+- Hand evaluation uses an application-owned evaluator behind a small interface instead of `poker-utils`.
+- Cards are rendered with CSS and accessible labels; `letele/playing-cards` artwork is not bundled pending license review.
+- Proposed button and reveal conventions were implemented as documented in README.md.
+- Deal/flip card animations were added (beyond the functional-first limit) with a user-controlled on/off toggle.
+
+Carried forward:
+
+- Step 10's hosted preview awaits a hosting decision; the provider-neutral container and backup procedure are ready. HTTPS/WSS termination must be in place before the first hosted friend session.
+- A disconnected player who never returns leaves the table paused indefinitely (accepted phase 1 limit; timed recovery is phase 4).
 
 ## Phase 2: Full Multiplayer Table and Poker Edge Cases
 

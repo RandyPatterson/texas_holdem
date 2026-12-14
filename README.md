@@ -3,7 +3,7 @@
 Private, play-money, no-limit Texas Hold'em for friends, played from phone and laptop browsers.
 See [PRD.md](./PRD.md) for requirements and [PLAN.md](./PLAN.md) for the phased plan.
 
-**Current scope: Phase 1 — basic heads-up game.** Two players, fixed blinds, server-authoritative
+**Current scope: Phase 1 — basic heads-up game (complete, approved 2026-12-14).** Two players, fixed blinds, server-authoritative
 rules, private cards, SQLite persistence, refresh/reconnect, and restart recovery into a host-resumed pause.
 
 ## Quick start
