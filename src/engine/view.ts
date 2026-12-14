@@ -1,5 +1,5 @@
 import type { PlayerView, SeatView } from '../shared/types';
-import { buildPots, legalActionsFor, type TableState } from './game';
+import { buildPots, legalActionsFor, participantIds, type TableState } from './game';
 
 /**
  * Project the authoritative state into what one player may see. This is the
@@ -45,12 +45,19 @@ export function projectPlayerView(
         ? 'Waiting for at least one more player to join.'
         : `${occupied} of ${state.seats.length} seats taken. Waiting for the host to start the game.`;
   } else if (state.status === 'paused') {
-    const missing = state.seats.filter((s) => s && !connected(s.playerId)).map((s) => s!.name);
-    const why =
-      state.pauseReason === 'restart' ? 'The server restarted; the game was restored.' : 'A player disconnected.';
-    notice = missing.length
-      ? `${why} Waiting for ${missing.join(', ')} to reconnect.`
-      : `${why} Everyone is connected; the host can resume.`;
+    const participants = participantIds(state);
+    const missing = state.seats
+      .filter((s) => s && participants.includes(s.playerId) && !connected(s.playerId))
+      .map((s) => s!.name);
+    if (state.pauseReason === 'restart') {
+      notice = missing.length
+        ? `The server restarted; the game was restored. Waiting for ${missing.join(', ')} to reconnect.`
+        : 'The server restarted; the game was restored. Everyone is connected; the host can resume.';
+    } else {
+      notice = missing.length
+        ? `Paused: waiting for ${missing.join(', ')} to reconnect. Play resumes automatically.`
+        : 'Everyone is back; resuming…';
+    }
   } else if (state.status === 'ended') {
     notice = 'This session has ended.';
   } else if (state.endRequested) {

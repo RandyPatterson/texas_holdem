@@ -5,6 +5,8 @@ import { io, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createAppServer, type AppServer } from '../src/server/app';
 import { backupDatabase, restoreDatabase } from '../src/server/backup';
+import { openDatabase } from '../src/server/db';
+import { TableService } from '../src/server/tableService';
 import type { CommandPayload, CommandResult, PlayerView, ResultsResponse } from '../src/shared/types';
 
 let dir: string;
@@ -270,7 +272,7 @@ describe('heads-up game over sockets', () => {
     expect(count.n).toBe(1);
   });
 
-  it('pauses on disconnect, restores the same seat, and resumes', async () => {
+  it('pauses on disconnect, restores the same seat, and resumes automatically on reconnect', async () => {
     const { base } = await start();
     const { inviteId, hostCookie, guestCookie } = await setupTable(base);
     const h = await connect(base, inviteId, hostCookie);
@@ -283,14 +285,34 @@ describe('heads-up game over sockets', () => {
     const paused = await h.waitFor((v) => v.status === 'paused');
     expect(paused.pauseReason).toBe('disconnect');
     expect(paused.seats[1]!.connected).toBe(false);
+    expect(paused.notice).toMatch(/waiting for Guest to reconnect.*resumes automatically/);
     expect(await h.send(host('resume'))).toMatchObject({ ok: false, error: expect.stringMatching(/Guest/) });
 
     g = await connect(base, inviteId, guestCookie);
     expect(g.latest().youSeat).toBe(before.youSeat);
     expect(g.latest().seats[g.latest().youSeat]!.holeCards).toEqual(cards);
-    expect(g.latest().legalActions).toBeNull();
-    expect(await h.send(host('resume'))).toMatchObject({ ok: true });
+    // No host action needed: play continues as soon as everyone is back.
+    const resumed = await h.waitFor((v) => v.status === 'running');
+    expect(resumed.notice).toBeNull();
     await g.waitFor((v) => v.status === 'running');
+    expect(await h.send(player('call'))).toMatchObject({ ok: true });
+  });
+
+  it('keeps a restart pause until the host resumes', async () => {
+    let { base, server } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    let h = await connect(base, inviteId, hostCookie);
+    let g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    await h.waitFor((v) => !!v.legalActions);
+    await stop(server);
+    ({ base, server } = await start());
+    h = await connect(base, inviteId, hostCookie);
+    g = await connect(base, inviteId, guestCookie);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(g.latest()).toMatchObject({ status: 'paused', pauseReason: 'restart' });
+    expect(g.latest().notice).toMatch(/host can resume/);
+    expect(await h.send(host('resume'))).toMatchObject({ ok: true });
   });
 
   it('revokes the previous connection when a seat reconnects elsewhere', async () => {
@@ -492,4 +514,45 @@ describe('nine-player table', () => {
     );
     expect(ownCards.size).toBeGreaterThan(9 * Math.min(final.handsCompleted, 3));
   }, 60000);
+});
+
+describe('busted players', () => {
+  it('do not pause or block the table when they disconnect', () => {
+    const db = openDatabase(':memory:');
+    const service = new TableService(db, { nextHandDelayMs: 1e9, randomInt: () => 0, log: () => {} });
+    const { inviteId, credential: hostCred } = service.createTable('Host', { startingStack: 1000, smallBlind: 5, bigBlind: 10 });
+    const creds = [hostCred, service.joinTable(inviteId, 'Two').credential, service.joinTable(inviteId, 'Three').credential];
+    const tableId = service.tableIdFor(inviteId)!;
+    const ids = creds.map((c) => service.authenticate(inviteId, c)!.playerId);
+    const conns = ids.map(() => ({ emit: () => {}, disconnect: () => {} }));
+    ids.forEach((id, i) => service.connect(tableId, id, conns[i]));
+    let n = 0;
+    const send = (seat: number, payload: CommandPayload) =>
+      service.handleCommand(tableId, ids[seat], {
+        commandId: `cmd-busted-${n++}`,
+        expectedVersion: service.viewFor(tableId, ids[0]).version,
+        payload,
+      });
+
+    expect(send(0, host('start'))).toMatchObject({ ok: true });
+    expect(send(0, player('allIn'))).toMatchObject({ ok: true });
+    expect(send(1, player('call'))).toMatchObject({ ok: true });
+    expect(send(2, player('fold'))).toMatchObject({ ok: true });
+    const after = service.viewFor(tableId, ids[0]);
+    const busted = after.seats.findIndex((s) => s?.stack === 0);
+    expect(busted).toBeGreaterThanOrEqual(0);
+    expect(after.status).toBe('running');
+
+    service.disconnect(tableId, ids[busted], conns[busted]);
+    expect(service.viewFor(tableId, ids[0]).status).toBe('running');
+
+    // A funded player's disconnect still pauses, and reconnecting resumes without the busted player.
+    const funded = [0, 1, 2].find((i) => i !== busted)!;
+    service.disconnect(tableId, ids[funded], conns[funded]);
+    expect(service.viewFor(tableId, ids[0])).toMatchObject({ status: 'paused', pauseReason: 'disconnect' });
+    service.connect(tableId, ids[funded], { emit: () => {}, disconnect: () => {} });
+    expect(service.viewFor(tableId, ids[0])).toMatchObject({ status: 'running', notice: null });
+    service.close();
+    db.close();
+  });
 });

@@ -663,6 +663,22 @@ export function resumeTable(state: TableState, actorId: string): TableState {
   return next;
 }
 
+/** Resume a disconnect pause once every participant is back. Restart pauses still need the host. */
+export function resumeAfterReconnect(state: TableState): TableState {
+  if (state.status !== 'paused' || state.pauseReason !== 'disconnect') return state;
+  const next = clone(state);
+  next.status = 'running';
+  next.pauseReason = null;
+  return next;
+}
+
+/** Players whose connection matters for play: anyone with chips or cards in the current hand. */
+export function participantIds(state: TableState): string[] {
+  return state.seats
+    .filter((s): s is SeatState => !!s && (s.stack > 0 || !!state.hand?.players.some((p) => p.playerId === s.playerId)))
+    .map((s) => s.playerId);
+}
+
 /** Host ends the session now if no hand is active, otherwise after the current hand. */
 export function requestEnd(state: TableState, actorId: string): TableState {
   requireHost(state, actorId);

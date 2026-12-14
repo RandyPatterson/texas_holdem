@@ -200,7 +200,8 @@ function Game({ invite }: { invite: string }) {
   const live = connection === 'connected' && synced;
   const you = view.seats[view.youSeat]!;
   const host = (action: HostActionType) => send({ kind: 'host', action });
-  const everyoneConnected = view.seats.every((s) => !s || s.connected);
+  // Only players with chips or cards in the current hand need to be connected.
+  const everyoneConnected = view.seats.every((s) => !s || s.connected || (s.stack === 0 && !s.inHand));
   const occupied = view.seats.filter(Boolean).length;
 
   return (
@@ -245,7 +246,7 @@ function Game({ invite }: { invite: string }) {
               Start game
             </button>
           )}
-          {view.status === 'paused' && (
+          {view.status === 'paused' && view.pauseReason === 'restart' && (
             <button type="button" className="btn primary" disabled={!live || pending || !everyoneConnected} onClick={() => host('resume')}>
               Resume game
             </button>

@@ -107,8 +107,10 @@ survives a process crash or power loss on a filesystem that honors fsync.
   Saved results record every pot, its eligible seats, and its awards.
 - **Reveals (proposed policy):** at showdown all live hands are revealed. Folded hands and the winner of an
   uncontested pot are never revealed. Each player can still see their own cards from the last hand.
-- **Disconnects:** any disconnect during play pauses the table. The host resumes once everyone is back;
-  there is no turn timer yet (phase 4). A paused game may stay paused indefinitely.
+- **Disconnects:** when a participant (anyone with chips or cards in the current hand) disconnects, the table
+  pauses and shows who it is waiting for. Play resumes automatically as soon as every participant is connected
+  again. Busted players can leave without pausing the game. There is no turn timer yet (phase 4), so a player who
+  never returns leaves the table paused.
 - **Restart:** unfinished games load into a "restored after restart" pause; the host resumes.
   Older engine snapshots are upgraded explicitly (phase 1 schema 1 → 2); unknown versions fail safely instead of
   being replaced. Phase 1 tables keep their two seats; new tables have nine.
@@ -122,4 +124,4 @@ survives a process crash or power loss on a filesystem that honors fsync.
 ### Intentional limits (see PLAN.md)
 
 Everyone sits down before the host starts (no joining mid-session); no rebuys, sit-out, seat replacement, turn
-timers, or detailed history browser. Disconnects still pause the table until the host resumes.
+timers, or detailed history browser. Disconnects still pause the table until the player returns.

@@ -7,7 +7,9 @@ import {
   ENGINE_SCHEMA_VERSION,
   EngineError,
   pauseTable,
+  participantIds,
   requestEnd,
+  resumeAfterReconnect,
   resumeTable,
   startNextHand,
   startSession,
@@ -272,7 +274,17 @@ export class TableService {
       previous.emit('superseded');
       previous.disconnect();
     }
-    this.broadcast(tableId);
+    let state: TableState | undefined;
+    try {
+      state = this.load(tableId);
+    } catch {
+      state = undefined;
+    }
+    if (state?.status === 'paused' && state.pauseReason === 'disconnect' && this.everyoneConnected(tableId, state)) {
+      this.runSystem(tableId, `resume-${state.version}`, 'resume', resumeAfterReconnect);
+    } else {
+      this.broadcast(tableId);
+    }
   }
 
   disconnect(tableId: string, playerId: string, conn: Connection): void {
@@ -280,12 +292,17 @@ export class TableService {
     if (this.closing || !conns || conns.get(playerId) !== conn) return;
     conns.delete(playerId);
     const state = this.states.get(tableId);
-    if (state?.status === 'running') {
-      // Phase 1 policy: any disconnect pauses play until the host resumes.
+    if (state?.status === 'running' && participantIds(state).includes(playerId)) {
+      // Until timed recovery (phase 4), a participant's disconnect pauses play; it resumes
+      // automatically once every participant is connected again.
       this.runSystem(tableId, `pause-${state.version}`, 'pause', (s) => pauseTable(s, 'disconnect'));
     } else {
       this.broadcast(tableId);
     }
+  }
+
+  private everyoneConnected(tableId: string, state: TableState): boolean {
+    return participantIds(state).every((id) => this.isConnected(tableId, id));
   }
 
   isConnected(tableId: string, playerId: string): boolean {
@@ -361,7 +378,9 @@ export class TableService {
   // ---- Internals -------------------------------------------------------------
 
   private requireEveryoneConnected(tableId: string, state: TableState): void {
-    const missing = state.seats.filter((s) => s && !this.isConnected(tableId, s.playerId)).map((s) => s!.name);
+    const missing = state.seats
+      .filter((s) => s && participantIds(state).includes(s.playerId) && !this.isConnected(tableId, s.playerId))
+      .map((s) => s!.name);
     if (missing.length) throw new EngineError('illegal', `Waiting for ${missing.join(', ')} to connect`);
   }
 
