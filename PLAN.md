@@ -135,12 +135,13 @@ Exit gate evidence:
 - Generated play across every table size from 2 to 9 (60 sessions, 200+ hands, including 20+ side-pot hands and split pots) preserves total chips, unique cards, and nonnegative stacks, and pays only eligible, non-folded players with pot totals equal to contributions.
 - Nine authenticated socket clients played 15 hands against the real server with exactly one legal actor at a time (always the seat the table reports), no private-card leaks to any of the eight opponents, conserved chips, and one saved settlement per hand.
 - Browser: host plus eight scripted players completed four hands, including a nine-way all-in that produced a main pot and five side pots, two split. Every award was checked by hand, and the database held exactly one settlement per hand with final results summing to zero. With eight opponents, the player's own cards stay visible above the action bar at 360 x 640 and 1366 x 768 with no horizontal scrolling and 44 px touch targets.
-- All 50 automated tests pass (`npm test`), including the unchanged phase 1 heads-up suite.
+- All 58 automated tests pass (`npm test`), including the unchanged phase 1 heads-up suite.
 
 Changes beyond the plan's steps:
 
 - Engine snapshot schema 2 (per-player raise rights) with an explicit upgrade from phase 1 snapshots; existing phase 1 tables (verified against a copy of the live database) load and keep their two seats.
 - The per-player command rate limit is configurable for automated multi-client tests; the production default is unchanged.
+- Sound effects (requested during review): synthesized deal, flip, chip, check, fold, all-in, win, turn-ding, join, pause/resume, error, and session-end sounds with an on/off toggle; after money enters the pot the turn passes only after the chip sound plus 0.5 s. A 2-second winner banner with loud applause and a quieter crowd "Yeah!" plays when a pot is awarded. The event-to-sound mapping and turn pacing are unit-tested.
 - Bug fix (reported during review): after a disconnect pause, play now resumes automatically once every participant is back instead of waiting for the host, and busted players no longer pause or block the table. A pause after a server restart still requires the host to resume.
 
 Conventions decided 2026-12-14: simple moving button with no dead button; the price to play is always the full big blind, with a short big blind all-in for what they have (the excess forms a side pot), except when fewer than two players can still bet.

@@ -85,6 +85,7 @@ export function projectPlayerView(
             hand.players.map((p) => ({ seat: p.seat, contribution: p.contribution - p.streetBet, folded: p.folded })),
           ),
           currentBet: hand.currentBet,
+          actions: hand.actions.map((a) => ({ ...a })),
           toActSeat: hand.toActSeat,
           smallBlindSeat: hand.smallBlindSeat,
           bigBlindSeat: hand.bigBlindSeat,

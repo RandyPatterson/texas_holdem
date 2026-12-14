@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Card } from '../shared/types';
+import { sfx, soundsActive } from './sound';
 
 const RANK_NAMES: Record<string, string> = {
   '2': 'Two', '3': 'Three', '4': 'Four', '5': 'Five', '6': 'Six', '7': 'Seven', '8': 'Eight', '9': 'Nine',
@@ -71,6 +72,10 @@ export function DealtCard({ card, delay = 0, small }: { card: Card | null; delay
   const [mountDelay] = useState(() => (prefersReducedMotion() ? 0 : delay));
   const mountedAt = useRef(Date.now());
   const [faceUp, setFaceUp] = useState(false);
+  // Cards already on the table when a snapshot loads (page load, reconnect) are silent;
+  // a later reveal of such a card still plays its flip.
+  const [audibleAtMount] = useState(soundsActive);
+  const [cardAtMount] = useState(card);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -84,6 +89,7 @@ export function DealtCard({ card, delay = 0, small }: { card: Card | null; delay
     el.style.setProperty('--deal-delay', `${mountDelay}ms`);
     el.style.setProperty('--deal-duration', `${DEAL_SLIDE_MS}ms`);
     el.classList.add('dealing');
+    if (audibleAtMount) sfx.deal(mountDelay);
   }, []);
 
   useEffect(() => {
@@ -93,7 +99,10 @@ export function DealtCard({ card, delay = 0, small }: { card: Card | null; delay
     }
     // Wait for the slide to finish before flipping; reveals after landing flip immediately.
     const landsAt = mountedAt.current + (prefersReducedMotion() ? 0 : mountDelay + DEAL_SLIDE_MS);
-    const timer = setTimeout(() => setFaceUp(true), Math.max(0, landsAt - Date.now()));
+    const timer = setTimeout(() => {
+      setFaceUp(true);
+      if (audibleAtMount || card !== cardAtMount) sfx.flip();
+    }, Math.max(0, landsAt - Date.now()));
     return () => clearTimeout(timer);
   }, [card]);
 

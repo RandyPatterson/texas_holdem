@@ -507,6 +507,12 @@ input[type='range'] {
   transition: none;
 }
 
+.toggles {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .anim-toggle {
   padding: 4px 10px;
   font-size: 0.75rem;
@@ -721,4 +727,70 @@ details summary {
   .seat.compact .name {
     font-size: 0.9rem;
   }
+}
+
+/* Winner banner: centred over the table for two seconds. */
+.win-banner {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 10;
+  padding: 16px;
+}
+
+.win-banner-card {
+  background: rgba(15, 26, 20, 0.92);
+  border: 3px solid var(--accent);
+  border-radius: 18px;
+  padding: 18px 28px;
+  text-align: center;
+  max-width: min(92vw, 520px);
+  box-shadow: 0 0 0 6px rgba(245, 197, 66, 0.2), 0 12px 40px rgba(0, 0, 0, 0.6);
+  animation: win-pop 2000ms ease-out both;
+}
+
+.win-trophy {
+  font-size: 2.6rem;
+  line-height: 1;
+}
+
+.win-headline {
+  margin: 8px 0 4px;
+  font-size: 1.6rem;
+  font-weight: 800;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.win-detail {
+  margin: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes win-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  20% {
+    transform: scale(1);
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.no-animations .win-banner-card {
+  animation: none;
 }

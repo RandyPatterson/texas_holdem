@@ -126,6 +126,8 @@ export interface HandView {
   /** Main pot then side pots, from chips collected on earlier streets. Current bets sit in front of seats. */
   pots: { amount: number; eligibleSeats: number[] }[];
   currentBet: number;
+  /** Public actions so far this hand (blinds, bets, checks, folds); never includes cards. */
+  actions: PublicActionRecord[];
   toActSeat: number | null;
   smallBlindSeat: number;
   bigBlindSeat: number;

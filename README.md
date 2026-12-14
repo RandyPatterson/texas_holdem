@@ -33,7 +33,7 @@ separate cookie jars (e.g. one normal and one private window, or `localhost` vs 
 | `src/server/db.ts` | SQLite connection settings and explicit, append-only migrations. |
 | `src/server/backup.ts` | Online backup, verification and restore. |
 | `src/client/` | React UI (table, betting controls, host controls, hand summary, session results). |
-| `tests/` | Vitest suites: `engine` (heads-up rules), `multiway` (2–9 players, side pots, raise rights, generated play), `server` (HTTP/sockets/SQLite, including a nine-client game). |
+| `tests/` | Vitest suites: `engine` (heads-up rules), `multiway` (2–9 players, side pots, raise rights, generated play), `server` (HTTP/sockets/SQLite, including a nine-client game), `soundCues` (which sounds each game event triggers). |
 
 ## Configuration
 
@@ -118,6 +118,19 @@ survives a process crash or power loss on a filesystem that honors fsync.
   ends when a player has no chips. Final results (initial allocation, closing stack, net) must sum to zero.
 - **Hand evaluator:** application-owned (`src/engine/evaluator.ts`) and covered by fixtures, rather than
   adopting `poker-utils` before its validation. It is isolated behind a small interface so it can be swapped.
+- **Animation and sound:** cards slide from the centre of the table face-down and flip when they may be seen.
+  Sound effects are synthesized in the browser (Web Audio API, no audio files): riffle shuffle, card deal and flip,
+  coins dropping for blinds/calls/raises (more coins for bigger bets), a stack push for all-ins, a table knock for
+  checks, a muck swish for folds, chips swept to the winner, a ding when it becomes
+  your turn, and soft cues for a player joining, pause/resume, rejected actions, and the session ending. Header toggles
+  (🔊 and Motion) are remembered per browser. Browsers allow audio only after your first click or key press on the page,
+  and nothing replays when the page loads or reconnects. When chips go into the pot, the turn passes to the next player
+  (highlight, action buttons, and their ding) only after the chip sound plus a 0.5 s pause; checks and folds pass it
+  immediately. This pacing is display-only: the server's state is unchanged.
+- **Winner banner:** when a pot is awarded (after any runout and showdown flips), every player sees the winner's
+  name in the middle of the screen for 2 seconds (split pots and side-pot winners are all named, with their winnings
+  and the winning hand), with loud applause over a quieter synthesized crowd shouting "Yeah!" (about ten formant-shaped
+  voices; no audio files or speech engine). It does not replay on page load or reconnect.
 - **Card artwork:** cards are rendered with CSS and Unicode suit symbols with accessible labels; the
   `letele/playing-cards` SVGs are not bundled pending license review.
 

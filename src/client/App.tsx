@@ -4,6 +4,10 @@ import { MAX_NAME_LENGTH } from '../shared/types';
 import { ActionBar } from './ActionBar';
 import { api } from './api';
 import { animationsEnabled, setAnimationsEnabled } from './PlayingCard';
+import { setSoundEnabled, soundEnabled } from './sound';
+import { useTableSounds } from './useTableSounds';
+import { useTurnHold } from './useTurnHold';
+import { useWinBanner, WinBanner } from './WinBanner';
 import { HandSummaryView, ResultsPanel } from './Results';
 import { TableView } from './TableView';
 import { useTable } from './useTable';
@@ -35,7 +39,10 @@ export function App() {
           </a>
           <span className="play-money">Play money only · no monetary value</span>
         </div>
-        <AnimationToggle />
+        <div className="toggles">
+          <SoundToggle />
+          <AnimationToggle />
+        </div>
       </header>
       <main>{match ? <TablePage invite={match[1]} /> : <CreateTablePage />}</main>
     </div>
@@ -47,7 +54,26 @@ function AnimationToggle() {
   useEffect(() => setAnimationsEnabled(enabled), [enabled]);
   return (
     <button type="button" className="btn small anim-toggle" aria-pressed={enabled} onClick={() => setEnabled((e) => !e)}>
-      Animations: {enabled ? 'on' : 'off'}
+      Motion: {enabled ? 'on' : 'off'}
+    </button>
+  );
+}
+
+function SoundToggle() {
+  const [enabled, setEnabled] = useState(soundEnabled);
+  return (
+    <button
+      type="button"
+      className="btn small anim-toggle"
+      aria-pressed={enabled}
+      aria-label={`Sound: ${enabled ? 'on' : 'off'}`}
+      title={`Sound: ${enabled ? 'on' : 'off'}`}
+      onClick={() => {
+        setSoundEnabled(!enabled);
+        setEnabled(!enabled);
+      }}
+    >
+      <span aria-hidden="true">{enabled ? '🔊' : '🔇'}</span>
     </button>
   );
 }
@@ -189,7 +215,11 @@ function InviteLink() {
 }
 
 function Game({ invite }: { invite: string }) {
-  const { view, connection, synced, pending, error, send } = useTable(invite);
+  const { view: liveView, connection, synced, pending, error, send } = useTable(invite);
+  useTableSounds(liveView);
+  // What is shown: the live view, with the turn change paced after money enters the pot.
+  const view = useTurnHold(liveView);
+  const winBanner = useWinBanner(liveView);
 
   if (connection === 'rejected') return <p className="panel error">You no longer have a seat at this table.</p>;
   if (connection === 'superseded') {
@@ -223,6 +253,7 @@ function Game({ invite }: { invite: string }) {
       )}
 
       <TableView view={view} />
+      <WinBanner banner={winBanner} />
 
       {view.legalActions && view.hand && (
         <ActionBar

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type { CommandPayload, CommandResult, PlayerView } from '../shared/types';
 import { newCommandId } from './api';
+import { releaseSounds, sfx, suppressSounds } from './sound';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'superseded' | 'rejected';
 
@@ -14,6 +15,7 @@ export function useTable(invite: string) {
   const [error, setError] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const versionRef = useRef(0);
+  const awaitingSnapshot = useRef(true);
 
   const accept = useCallback((next: PlayerView) => {
     // Ignore updates older than what we have (equal versions may carry connection changes).
@@ -21,6 +23,10 @@ export function useTable(invite: string) {
     versionRef.current = next.version;
     setView(next);
     setSynced(true);
+    if (awaitingSnapshot.current) {
+      awaitingSnapshot.current = false;
+      releaseSounds();
+    }
   }, []);
 
   useEffect(() => {
@@ -33,6 +39,8 @@ export function useTable(invite: string) {
       setSynced(false);
       // Always accept the first snapshot after (re)connecting, e.g. after a restore.
       versionRef.current = 0;
+      awaitingSnapshot.current = true;
+      suppressSounds();
     });
     socket.on('state', accept);
     socket.on('superseded', () => {
@@ -79,6 +87,7 @@ export function useTable(invite: string) {
             const result = (await socket.timeout(5000).emitWithAck('command', request)) as CommandResult;
             if (!result.ok) {
               setError(result.error);
+              if (result.code !== 'stale') sfx.error();
               if (result.code === 'stale') resync();
             }
             return result;

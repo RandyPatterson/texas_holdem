@@ -4,6 +4,8 @@ import { CardSlot, DEAL_STAGGER_MS, DealtCard } from './PlayingCard';
 
 /** Keep a full deal around two seconds regardless of how many players are dealt in. */
 const MAX_DEAL_MS = 2000;
+/** Hole cards start sliding after the shuffle and blinds sounds (see useTableSounds). */
+const SHUFFLE_LEAD_MS = 650;
 
 interface SeatProps {
   seat: SeatView;
@@ -67,7 +69,7 @@ function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
                 key={`${handNumber}-${i}`}
                 card={shownCards?.[i] ?? null}
                 small={compact}
-                delay={(i * dealCount + dealIndex) * stagger}
+                delay={SHUFFLE_LEAD_MS + (i * dealCount + dealIndex) * stagger}
               />
             ))
           : null}
