@@ -11,7 +11,7 @@ This is a proposed implementation sequence for `PRD.md`. Early phases are contro
 | Phase | Status | Playable outcome | Main complexity introduced |
 | --- | --- | --- | --- |
 | 1. Basic heads-up game | **Complete** (approved 2026-12-14) | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
-| 2. Full multiplayer table | **Implemented** — pending review | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
+| 2. Full multiplayer table | **Complete** (approved 2026-12-14) | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
 | 3. Complete friends session | Not started | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
 | 4. Resilient hosted release | Not started | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
 
@@ -90,7 +90,7 @@ Carried forward:
 
 ## Phase 2: Full Multiplayer Table and Poker Edge Cases
 
-**Status: Implemented — pending review.** See [Phase 2 Implementation Record](#phase-2-implementation-record).
+**Status: Complete — approved 2026-12-14.** See [Phase 2 Completion Record](#phase-2-completion-record).
 
 Depends on: phase 1.
 
@@ -124,9 +124,9 @@ Expand from heads-up play to a correct 2-9-player game, including the betting si
 - Complete a nine-player browser scenario without skipped turns, stuck betting rounds, or duplicate settlement.
 - Nine-seat play remains usable on the specified phone and laptop viewports.
 
-### Phase 2 Implementation Record
+### Phase 2 Completion Record
 
-Implemented 2026-12-14; awaiting approval. Rules and conventions are documented in [README.md](./README.md).
+Approved 2026-12-14. Rules and conventions are documented in [README.md](./README.md).
 
 Exit gate evidence:
 
