@@ -513,11 +513,6 @@ input[type='range'] {
   flex-shrink: 0;
 }
 
-.anim-toggle {
-  padding: 4px 10px;
-  font-size: 0.75rem;
-}
-
 .card.small .rank {
   font-size: 0.8rem;
 }
@@ -796,13 +791,6 @@ details summary {
   animation: none;
 }
 
-.player-options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin: 10px 0 0;
-}
 
 .badge-mucked {
   background: #3d3550;
@@ -810,4 +798,94 @@ details summary {
 
 .mucked {
   margin: 4px 0;
+}
+
+/* Header icon toggle: show/hide your hand at showdown. */
+.icon-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+
+.mini-cards {
+  position: relative;
+  display: inline-block;
+  width: 26px;
+  height: 22px;
+}
+
+.mini-card {
+  position: absolute;
+  top: 0;
+  width: 15px;
+  height: 21px;
+  border-radius: 3px;
+  background: #fff;
+  color: var(--card-red);
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 21px;
+  text-align: center;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.mini-card:first-child {
+  left: 1px;
+  transform: rotate(-12deg);
+}
+
+.mini-card:last-child {
+  left: 10px;
+  color: var(--card-black);
+  transform: rotate(10deg);
+}
+
+/* Off: greyed out. */
+.icon-toggle.off .mini-cards,
+.icon-toggle.off .icon-glyph {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+/* Tooltips show on hover or keyboard focus, anchored to the right edge of the header's button group
+   so they stay on screen on narrow phones. */
+.app-header > .toggles {
+  position: relative;
+}
+
+.tooltip-wrap {
+  display: inline-flex;
+}
+
+.icon-glyph {
+  font-size: 1.1rem;
+}
+
+.tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(260px, 80vw);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #0b120e;
+  border: 1px solid #4b5f53;
+  color: var(--text);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms ease;
+}
+
+.tooltip-wrap:hover .tooltip,
+.tooltip-wrap:focus-within .tooltip {
+  opacity: 1;
+  visibility: visible;
 }

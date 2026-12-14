@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { HostActionType, TableInfoResponse } from '../shared/types';
 import { MAX_NAME_LENGTH } from '../shared/types';
 import { ActionBar } from './ActionBar';
@@ -40,6 +41,8 @@ export function App() {
           <span className="play-money">Play money only · no monetary value</span>
         </div>
         <div className="toggles">
+          {/* Filled by the game screen with table-specific controls (show/hide hand). */}
+          <span id="game-toggles" className="toggles" />
           <SoundToggle />
           <AnimationToggle />
         </div>
@@ -49,32 +52,105 @@ export function App() {
   );
 }
 
+/** Renders children into the header's game-controls slot. */
+function HeaderSlot({ children }: { children: ReactNode }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => setSlot(document.getElementById('game-toggles')), []);
+  return slot ? createPortal(children, slot) : null;
+}
+
+/** Show/hide your hand at showdown: two mini cards, greyed out while hidden. */
+function ShowHandToggle({ showCards, disabled, onToggle }: { showCards: boolean; disabled: boolean; onToggle: () => void }) {
+  return (
+    <IconToggle
+      id="show-hand"
+      on={showCards}
+      label="Show my hand at showdown"
+      className="show-hand"
+      disabled={disabled}
+      tip={
+        showCards
+          ? 'Showing your hand at showdown. Click to hide it: your cards will only be shown if you win a pot.'
+          : 'Hiding your hand at showdown: your cards are only shown if you win a pot. Click to always show them.'
+      }
+      onToggle={onToggle}
+    >
+      <span className="mini-cards" aria-hidden="true">
+        <span className="mini-card">A</span>
+        <span className="mini-card">K</span>
+      </span>
+    </IconToggle>
+  );
+}
+
 function AnimationToggle() {
   const [enabled, setEnabled] = useState(animationsEnabled);
   useEffect(() => setAnimationsEnabled(enabled), [enabled]);
   return (
-    <button type="button" className="btn small anim-toggle" aria-pressed={enabled} onClick={() => setEnabled((e) => !e)}>
-      Motion: {enabled ? 'on' : 'off'}
-    </button>
+    <IconToggle
+      id="motion"
+      on={enabled}
+      label="Motion"
+      tip={
+        enabled
+          ? 'Card dealing and flip animations are on. Click to turn them off.'
+          : 'Animations are off: cards appear instantly. Click to turn them on.'
+      }
+      onToggle={() => setEnabled((e) => !e)}
+    >
+      <span className="icon-glyph" aria-hidden="true">
+        ✨
+      </span>
+    </IconToggle>
+  );
+}
+
+/** A 44px icon toggle with a tooltip shown on hover or keyboard focus. */
+function IconToggle(props: {
+  id: string;
+  on: boolean;
+  label: string;
+  tip: string;
+  disabled?: boolean;
+  className?: string;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <span className="tooltip-wrap">
+      <button
+        type="button"
+        className={`btn small icon-toggle${props.on ? '' : ' off'}${props.className ? ` ${props.className}` : ''}`}
+        aria-pressed={props.on}
+        aria-label={`${props.label}: ${props.on ? 'on' : 'off'}`}
+        aria-describedby={`${props.id}-tip`}
+        disabled={props.disabled}
+        onClick={props.onToggle}
+      >
+        {props.children}
+      </button>
+      <span id={`${props.id}-tip`} role="tooltip" className="tooltip">
+        {props.tip}
+      </span>
+    </span>
   );
 }
 
 function SoundToggle() {
   const [enabled, setEnabled] = useState(soundEnabled);
   return (
-    <button
-      type="button"
-      className="btn small anim-toggle"
-      aria-pressed={enabled}
-      aria-label={`Sound: ${enabled ? 'on' : 'off'}`}
-      title={`Sound: ${enabled ? 'on' : 'off'}`}
-      onClick={() => {
+    <IconToggle
+      id="sound"
+      on={enabled}
+      label="Sound"
+      tip={enabled ? 'Sound effects are on. Click to mute.' : 'Sound effects are off. Click to turn them on.'}
+      onToggle={() => {
         setSoundEnabled(!enabled);
         setEnabled(!enabled);
       }}
     >
       <span aria-hidden="true">{enabled ? '🔊' : '🔇'}</span>
-    </button>
+    </IconToggle>
   );
 }
 
@@ -271,22 +347,13 @@ function Game({ invite }: { invite: string }) {
       )}
 
       {view.status !== 'ended' && (
-        <div className="player-options" role="group" aria-label="Your options">
-          <button
-            type="button"
-            className="btn small"
-            aria-pressed={view.youShowCards}
+        <HeaderSlot>
+          <ShowHandToggle
+            showCards={view.youShowCards}
             disabled={!live || pending}
-            onClick={() => send({ kind: 'preference', showCards: !view.youShowCards })}
-          >
-            Show my hand at showdown: {view.youShowCards ? 'On' : 'Off'}
-          </button>
-          <span className="hint">
-            {view.youShowCards
-              ? 'Your cards are shown whenever you reach showdown.'
-              : 'Your cards are shown only if you win a pot; otherwise they are mucked.'}
-          </span>
-        </div>
+            onToggle={() => send({ kind: 'preference', showCards: !view.youShowCards })}
+          />
+        </HeaderSlot>
       )}
 
       {view.youAreHost && view.status !== 'ended' && (
