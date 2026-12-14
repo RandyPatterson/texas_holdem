@@ -1,0 +1,123 @@
+import { useEffect, useState } from 'react';
+import type { HandSummary, ResultsResponse } from '../shared/types';
+import { api } from './api';
+import { PlayingCard } from './PlayingCard';
+
+const ACTION_LABELS: Record<string, string> = {
+  smallBlind: 'posts small blind',
+  bigBlind: 'posts big blind',
+  fold: 'folds',
+  check: 'checks',
+  call: 'calls',
+  raise: 'raises to',
+  allIn: 'all-in',
+};
+
+export function HandSummaryView({ hand }: { hand: HandSummary }) {
+  return (
+    <div className="hand-summary">
+      <ul className="awards">
+        {hand.awards.map((a) => (
+          <li key={a.potIndex}>
+            {a.winners.map((w) => `${w.name} wins ${w.amount.toLocaleString()}`).join(' · ')}
+            {a.handDescription ? ` with ${a.handDescription.toLowerCase()}` : ''}
+            {a.winners.length > 1 ? ' (split pot)' : ''}
+            {hand.uncontested ? ' (uncontested)' : ''}
+          </li>
+        ))}
+        {hand.refunds.map((r) => (
+          <li key={`r${r.seat}`} className="muted">
+            {r.amount.toLocaleString()} uncalled returned to {r.name}
+          </li>
+        ))}
+      </ul>
+      {hand.reveals.length > 0 && (
+        <ul className="reveals">
+          {hand.reveals.map((r) => (
+            <li key={r.seat}>
+              {r.name}: {r.holeCards.map((c) => <PlayingCard key={c} card={c} small />)} {r.handDescription}
+            </li>
+          ))}
+        </ul>
+      )}
+      <details>
+        <summary>Actions</summary>
+        <ol className="action-log">
+          {hand.actions.map((a, i) => (
+            <li key={i}>
+              <span className="muted">{a.street}</span> {a.name} {ACTION_LABELS[a.action]}
+              {a.action === 'raise' || (a.action === 'allIn' && a.streetBetAfter > 0)
+                ? ` ${a.streetBetAfter.toLocaleString()}`
+                : a.amount > 0
+                  ? ` ${a.amount.toLocaleString()}`
+                  : ''}
+            </li>
+          ))}
+        </ol>
+      </details>
+    </div>
+  );
+}
+
+export function ResultsPanel({ invite, refreshKey }: { invite: string; refreshKey: string }) {
+  const [results, setResults] = useState<ResultsResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .results(invite)
+      .then((r) => !cancelled && (setResults(r), setError(null)))
+      .catch((e: Error) => !cancelled && setError(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [invite, refreshKey]);
+
+  if (error) return <p className="error">{error}</p>;
+  if (!results) return null;
+  return (
+    <section className="results" aria-label="Session results">
+      <h2>{results.final ? 'Final results' : 'Session totals'}</h2>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Player</th>
+            <th scope="col">Buy-in</th>
+            <th scope="col">Chips</th>
+            <th scope="col">Net</th>
+          </tr>
+        </thead>
+        <tbody>
+          {results.totals.map((t) => (
+            <tr key={t.playerId}>
+              <td>{t.name}</td>
+              <td>{(t.initialAllocation + t.rebuys).toLocaleString()}</td>
+              <td>{t.closingStack.toLocaleString()}</td>
+              <td className={t.netResult > 0 ? 'pos' : t.netResult < 0 ? 'neg' : ''}>
+                {t.netResult > 0 ? '+' : ''}
+                {t.netResult.toLocaleString()}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {results.hands.length > 0 && (
+        <details>
+          <summary>Completed hands ({results.hands.length})</summary>
+          {results.hands.map((h) => (
+            <div key={h.handNumber} className="history-hand">
+              <h3>
+                Hand #{h.handNumber}{' '}
+                {h.board.map((c) => (
+                  <PlayingCard key={c} card={c} small />
+                ))}
+              </h3>
+              <HandSummaryView hand={h} />
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}

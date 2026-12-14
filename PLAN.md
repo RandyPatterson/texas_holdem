@@ -1,0 +1,176 @@
+# Private Texas Hold'em - Phased Implementation Plan
+
+## Approach
+
+Deliver four progressively more capable versions of the application. Phase 1 is a small but real end-to-end game, not a mockup. Each phase builds on the previous phase and has an explicit exit gate.
+
+This is a proposed implementation sequence for `PRD.md`. Early phases are controlled previews; completing all four phases delivers the initial release described in the PRD. Budget, schedule, and hosting provider remain TBD.
+
+### Phase Summary
+
+| Phase | Playable outcome | Main complexity introduced |
+| --- | --- | --- |
+| 1. Basic heads-up game | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
+| 2. Full multiplayer table | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
+| 3. Complete friends session | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
+| 4. Resilient hosted release | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
+
+### Foundations That Are Not Deferred
+
+- The server controls cards, turns, legal actions, chip balances, and payouts.
+- Clients receive only their authorized view; hidden cards never reach opponents.
+- Shuffle with server-side cryptographic randomness.
+- Save each accepted action and resulting state in SQLite before acknowledgment or broadcast.
+- Use integer chips, per-table command serialization, state versions, persistent command deduplication, and atomic settlement from phase 1.
+- Keep game rules separate from UI, transport, and persistence.
+- Authenticate player seats and host permissions from the first networked version.
+- Use HTTPS/WSS and persistent database storage for every hosted preview.
+- Add focused automated checks as behavior is introduced, rather than deferring correctness to phase 4.
+
+## Phase 1: Basic Heads-Up Game
+
+### Goal
+
+Two people can open a link on separate devices, play complete no-limit Hold'em hands, and retain game state and results in SQLite.
+
+### Implementation Steps
+
+1. Scaffold React/TypeScript/Vite and a Node.js/TypeScript server with Socket.IO.
+2. Define serializable cards, players, commands, private server state, and public/player views. Validate the evaluator and artwork candidates before adopting them.
+3. Create a private two-seat table with display names, starting stacks, fixed blinds, a host identity, and persistent guest credentials.
+4. Build the heads-up rules engine: blinds, deal/burn sequence, betting streets, fold/check/call/raise-to/all-in, showdown, and dealer alternation.
+5. Handle unequal stacks, short blind postings, uncalled excess, tied hands, and chip conservation. These are possible even with only two players.
+6. Connect a minimal responsive table showing private cards, board, pot, stacks, dealer, active player, and legal controls.
+7. Add SQLite migrations and transactions for sessions, seats, complete hand snapshots, actions/command outcomes, and payouts.
+8. Show a basic completed-hand summary and session totals. Persist the public action history even though a detailed history browser comes later.
+9. Support refresh/reconnect to the same seat and restore unfinished games into a host-resumed pause after restart.
+10. Deploy a controlled preview on one server with persistent storage; perform a basic backup/restore exercise.
+
+### Intentional Limits
+
+- Exactly two participating players; reject additional joins rather than exposing unfinished multiway rules.
+- No rebuys, mid-session seat replacement, or sit-out controls.
+- No turn timer or automatic disconnect folding. A disconnect pauses play until the player returns and the host resumes; the preview may remain paused indefinitely if someone does not return.
+- Finish the current hand before a host-requested end. Stop dealing when fewer than two players have chips.
+- Functional card rendering and layout take priority over animation.
+
+### Exit Gate
+
+- Two separate browser sessions complete hands through both showdown and uncontested wins.
+- Heads-up action order, all-in runouts, unequal-stack refunds, short blinds, and tied payouts are covered by automated scenarios.
+- Inspect player payloads to verify neither receives the opponent's unrevealed cards or deck.
+- Refresh restores the same seat; a normal server restart restores the exact saved hand and balances into a pause.
+- Repeating an accepted command does not repeat its bet or payout.
+- Completed results survive restart and reconcile with initial chip allocations.
+- The two-seat UI is usable at the PRD's phone and laptop viewport sizes.
+
+## Phase 2: Full Multiplayer Table and Poker Edge Cases
+
+Depends on: phase 1.
+
+### Goal
+
+Expand from heads-up play to a correct 2-9-player game, including the betting situations that arise with multiple unequal stacks.
+
+### Implementation Steps
+
+1. Generalize seating and turn selection to 2-9 players, skipping folded and all-in players.
+2. Implement multiway blind positions and moving-button behavior, including the transition back to heads-up when only two funded players remain.
+3. Track which players still owe action and their raise rights independently.
+4. Implement full raises, short all-ins, cumulative short all-ins, and rules governing reopened betting.
+5. Construct main and side pots from contributions; preserve folded contributions while excluding folded players from winning.
+6. Handle different winners for different pots, tied side pots, uncalled excess, odd chips, and all-in board runouts.
+7. Expand the responsive table to nine seats with readable chip counts, active-player indicators, and pot breakdowns.
+8. Extend saved results to represent each pot and its awards.
+
+### Intentional Limits
+
+- Participants are seated before the session starts; mid-session arrivals, departures, and rebuys are introduced in phase 3.
+- Retain phase 1's pause-on-disconnect policy until timed recovery is introduced in phase 4.
+- Do not enable three or more players before side-pot and multiway betting behavior passes its exit checks.
+
+### Exit Gate
+
+- Three players with unequal stacks can produce a main pot and side pot with different winners.
+- Cover multiple all-ins, folded contributors, a tied side pot, uncalled excess, and odd-chip allocation.
+- Verify both permitted and prohibited re-raises after short all-ins.
+- Generated legal action sequences preserve total chips, unique cards, nonnegative stacks, and eligible payouts.
+- Complete a nine-player browser scenario without skipped turns, stuck betting rounds, or duplicate settlement.
+- Nine-seat play remains usable on the specified phone and laptop viewports.
+
+## Phase 3: Session Management and Saved Results
+
+Depends on: phase 2.
+
+### Goal
+
+Support an evening of casual poker, not just a fixed group playing consecutive hands.
+
+### Implementation Steps
+
+1. Let new players join an available seat during a session and wait until the next hand to participate.
+2. Add sit-out, return, and leave behavior that does not remove committed chips or alter an active hand illegally.
+3. Update dealer/blind rotation across changing participating seats.
+4. Add host controls for pause-after-hand, resume, and end-after-hand.
+5. Add rebuy requests and host approvals, applying the chips only between hands.
+6. Persist initial allocations, rebuys, departing players' closing balances, and session net results.
+7. Build authorized hand-history and session-results screens using the records captured in earlier phases.
+8. Clarify waiting, sitting-out, disconnected, zero-stack, and ended-session states in the UI.
+
+### Intentional Limits
+
+- Blinds remain fixed for the session.
+- No host transfer, cross-device account recovery, public history, or CSV export.
+- Seat changes and rebuys must not be shortcuts for changing an active hand.
+
+### Exit Gate
+
+- A mid-hand joiner receives no cards until the next hand.
+- Leaving or sitting out preserves outstanding contributions and correctly changes future dealer/blind positions.
+- Only the host can approve rebuys; retries and repeated approvals cannot add chips twice.
+- A rebuy approved during a hand cannot change that hand's stack or betting eligibility.
+- Ending a session after the current hand records final balances exactly once.
+- Session net results sum to zero, accounting for all allocations, rebuys, and departures.
+- History reveals only permitted showdown cards and remains accessible to authorized participants after restart.
+
+## Phase 4: Resilience and Hosted Release
+
+Depends on: phase 3.
+
+### Goal
+
+Replace preview limitations with predictable behavior during connection failures and establish confidence in the full hosted application.
+
+### Implementation Steps
+
+1. Replace pause-on-every-disconnect with persisted turn deadlines and bounded grace periods. Proposed defaults remain 30 seconds per turn plus one 30-second disconnect extension per player per hand.
+2. Automatically check when legal or otherwise fold on timeout; sit out players who remain disconnected for future hands.
+3. Ensure reconnects neither reset deadlines nor create multiple active controllers for one seat.
+4. Extend restart recovery to persisted timers: restore into a recovery pause and issue fresh deadlines only when the host resumes.
+5. Exercise crashes before commit, after commit but before delivery, and during settlement; fix any replay or recovery gaps.
+6. Exercise simultaneous player/timeout commands, stale clients, delayed messages, and repeated reconnections.
+7. Establish consistent SQLite backups, a documented restore procedure, migrations, and safe handling of incompatible snapshots.
+8. Add operational visibility for server availability, rejected actions, database failures, disk space, and backup outcomes without logging secrets.
+9. Validate three simultaneous nine-player tables against the proposed latency target and verify table/credential isolation.
+10. Finish accessibility and mixed-device usability fixes, then run a supervised friend-session pilot.
+
+### Exit Gate
+
+- Pass the PRD's complete verification and release gates.
+- Restore every committed action across injected failures without duplicate chips, payouts, or rebuys.
+- A player reconnects to the current authorized view within five seconds of successful connection on a stable network.
+- Disconnected players time out correctly, and grace cannot be renewed indefinitely.
+- A server restart does not immediately apply expired turn timers before host-controlled resume.
+- Restore a backed-up database into a clean server instance and recover saved results and the backed-up game state.
+- Meet the proposed 500 ms p95 action-delivery target at three nine-player tables under the PRD's network conditions, or explicitly revise the target before release.
+- Complete a 50-hand session with 2-9 friends on mixed phone/laptop browsers, including rebuys and a controlled reconnect.
+
+## Delivery Sequence and Scope Control
+
+1. Complete each phase's exit gate before enabling the additional behaviors of the next phase.
+2. Introduce schema migrations alongside each data-model change; preserve earlier saved results.
+3. Keep automated checks from previous phases running as regression coverage.
+4. Review proposed policies before their implementing phase: button/reveal behavior in phases 1-2, and timeout/grace behavior in phase 4.
+5. Select hosting and budget before the first hosted preview; set delivery dates after the phase 1 implementation effort is understood.
+
+No phase introduces real-money play, tournaments, AI opponents, chat, native apps, or horizontally scaled infrastructure. Any such feature requires a separate scope decision.

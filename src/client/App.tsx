@@ -1,0 +1,259 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import type { HostActionType, TableInfoResponse } from '../shared/types';
+import { MAX_NAME_LENGTH } from '../shared/types';
+import { ActionBar } from './ActionBar';
+import { api } from './api';
+import { HandSummaryView, ResultsPanel } from './Results';
+import { TableView } from './TableView';
+import { useTable } from './useTable';
+
+function navigate(path: string) {
+  window.history.pushState(null, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+function usePath(): string {
+  const [path, setPath] = useState(window.location.pathname);
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  return path;
+}
+
+export function App() {
+  const path = usePath();
+  const match = path.match(/^\/t\/([A-Za-z0-9_-]+)\/?$/);
+  return (
+    <div className="app">
+      <header className="app-header">
+        <a href="/" className="brand">
+          Private Hold'em
+        </a>
+        <span className="play-money">Play money only · no monetary value</span>
+      </header>
+      <main>{match ? <TablePage invite={match[1]} /> : <CreateTablePage />}</main>
+    </div>
+  );
+}
+
+function NumberField(props: { id: string; label: string; value: number; onChange: (n: number) => void }) {
+  return (
+    <div className="field">
+      <label htmlFor={props.id}>{props.label}</label>
+      <input
+        id={props.id}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        step={1}
+        required
+        value={Number.isNaN(props.value) ? '' : props.value}
+        onChange={(e) => props.onChange(e.target.valueAsNumber)}
+      />
+    </div>
+  );
+}
+
+function CreateTablePage() {
+  const [name, setName] = useState('');
+  const [startingStack, setStartingStack] = useState(1000);
+  const [smallBlind, setSmallBlind] = useState(5);
+  const [bigBlind, setBigBlind] = useState(10);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!(smallBlind < bigBlind)) return setError('Small blind must be less than big blind.');
+    setBusy(true);
+    setError(null);
+    try {
+      const { inviteId } = await api.createTable(name, { startingStack, smallBlind, bigBlind });
+      navigate(`/t/${inviteId}`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="panel" onSubmit={submit}>
+      <h1>Host a private table</h1>
+      <p className="muted">Heads-up preview: you and one friend, fixed blinds, no-limit Hold'em.</p>
+      <div className="field">
+        <label htmlFor="host-name">Your display name</label>
+        <input id="host-name" required maxLength={MAX_NAME_LENGTH} value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
+      </div>
+      <NumberField id="stack" label="Starting stack" value={startingStack} onChange={setStartingStack} />
+      <div className="field-row">
+        <NumberField id="sb" label="Small blind" value={smallBlind} onChange={setSmallBlind} />
+        <NumberField id="bb" label="Big blind" value={bigBlind} onChange={setBigBlind} />
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button type="submit" className="btn primary" disabled={busy}>
+        Create table
+      </button>
+    </form>
+  );
+}
+
+function TablePage({ invite }: { invite: string }) {
+  const [info, setInfo] = useState<TableInfoResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () =>
+    api
+      .tableInfo(invite)
+      .then(setInfo)
+      .catch((e: Error) => setError(e.message));
+  useEffect(() => {
+    load();
+  }, [invite]);
+
+  if (error) return <p className="panel error" role="alert">{error}</p>;
+  if (!info) return <p className="panel">Loading…</p>;
+  if (info.seated) return <Game invite={invite} />;
+  if (!info.joinable) return <p className="panel">{info.message}</p>;
+
+  const join = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.join(invite, name);
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="panel" onSubmit={join}>
+      <h1>Join the table</h1>
+      <p className="muted">
+        Blinds {info.settings.smallBlind}/{info.settings.bigBlind} · starting stack{' '}
+        {info.settings.startingStack.toLocaleString()} play chips
+      </p>
+      <div className="field">
+        <label htmlFor="join-name">Your display name</label>
+        <input id="join-name" required maxLength={MAX_NAME_LENGTH} value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
+      </div>
+      <p className="hint">
+        Your seat is remembered by this browser. If you clear its cookies or switch devices, you cannot reclaim the seat by name.
+      </p>
+      <button type="submit" className="btn primary" disabled={busy}>
+        Take a seat
+      </button>
+    </form>
+  );
+}
+
+function InviteLink() {
+  const url = window.location.href;
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="invite">
+      <label htmlFor="invite-url">Invite link</label>
+      <div className="raise-row">
+        <input id="invite-url" readOnly value={url} onFocus={(e) => e.target.select()} />
+        <button
+          type="button"
+          className="btn small"
+          onClick={() => navigator.clipboard?.writeText(url).then(() => setCopied(true), () => {})}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Game({ invite }: { invite: string }) {
+  const { view, connection, synced, pending, error, send } = useTable(invite);
+
+  if (connection === 'rejected') return <p className="panel error">You no longer have a seat at this table.</p>;
+  if (connection === 'superseded') {
+    return <p className="panel">This seat was opened in another window or device. Reload to use it here instead.</p>;
+  }
+  if (!view) return <p className="panel">Connecting…</p>;
+
+  const live = connection === 'connected' && synced;
+  const you = view.seats[view.youSeat]!;
+  const host = (action: HostActionType) => send({ kind: 'host', action });
+  const everyoneConnected = view.seats.every((s) => !s || s.connected);
+  const occupied = view.seats.filter(Boolean).length;
+
+  return (
+    <div className="game">
+      {!live && (
+        <p className="banner warn" role="status">
+          Connection lost — reconnecting. Actions are disabled until the table state is restored.
+        </p>
+      )}
+      {view.notice && (
+        <p className={`banner${view.status === 'paused' ? ' warn' : ''}`} role="status">
+          {view.notice}
+        </p>
+      )}
+      {error && (
+        <p className="banner error" role="alert">
+          {error}
+        </p>
+      )}
+
+      <TableView view={view} />
+
+      {view.legalActions && view.hand && (
+        <ActionBar
+          legal={view.legalActions}
+          hand={view.hand}
+          streetBet={you.streetBet}
+          disabled={!live || pending}
+          onAction={(action) => send({ kind: 'player', action })}
+        />
+      )}
+      {view.hand && !view.legalActions && view.status === 'running' && (
+        <p className="waiting muted" role="status">
+          Waiting for {view.seats[view.hand.toActSeat ?? -1]?.name ?? 'the next deal'}…
+        </p>
+      )}
+
+      {view.youAreHost && view.status !== 'ended' && (
+        <div className="host-controls" role="group" aria-label="Host controls">
+          {view.status === 'waiting' && (
+            <button type="button" className="btn primary" disabled={!live || pending || occupied < 2 || !everyoneConnected} onClick={() => host('start')}>
+              Start game
+            </button>
+          )}
+          {view.status === 'paused' && (
+            <button type="button" className="btn primary" disabled={!live || pending || !everyoneConnected} onClick={() => host('resume')}>
+              Resume game
+            </button>
+          )}
+          {!view.endRequested && (
+            <button type="button" className="btn" disabled={!live || pending} onClick={() => host('endAfterHand')}>
+              {view.hand ? 'End after this hand' : 'End session'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {view.status === 'waiting' && <InviteLink />}
+
+      {view.lastHand && (
+        <section className="panel last-hand" aria-label="Last hand">
+          <h2>Hand #{view.lastHand.handNumber}</h2>
+          <HandSummaryView hand={view.lastHand} />
+        </section>
+      )}
+
+      <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}`} />
+    </div>
+  );
+}

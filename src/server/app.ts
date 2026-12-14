@@ -1,0 +1,226 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { parseCookie, stringifySetCookie } from 'cookie';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { Server as SocketServer, type Socket } from 'socket.io';
+import { isInviteId, seatCookieName } from './auth';
+import type { ServerConfig } from './config';
+import { openDatabase, type DB } from './db';
+import { RequestError, TableService } from './tableService';
+
+export interface AppServer {
+  httpServer: http.Server;
+  service: TableService;
+  db: DB;
+  listen(port?: number): Promise<number>;
+  close(): Promise<void>;
+}
+
+type Options = Pick<ServerConfig, 'databasePath' | 'allowedOrigins' | 'cookieSecure' | 'trustProxy' | 'nextHandDelayMs' | 'clientDir'> & {
+  log?: (message: string) => void;
+};
+
+/** Simple fixed-window limiter keyed by client address. */
+function rateLimiter(limit: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (key: string): boolean => {
+    const now = Date.now();
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      if (hits.size > 10_000) hits.clear();
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    entry.count++;
+    return entry.count <= limit;
+  };
+}
+
+export function createAppServer(options: Options): AppServer {
+  const log = options.log ?? ((m: string) => console.log(m));
+  const db = openDatabase(options.databasePath);
+  const service = new TableService(db, { nextHandDelayMs: options.nextHandDelayMs, log });
+  service.recoverAfterRestart();
+
+  const isAllowedOrigin = (origin: string | undefined, host: string | undefined): boolean => {
+    if (!origin) return true; // Non-browser clients; browsers always send Origin on cross-site requests.
+    if (options.allowedOrigins.includes(origin)) return true;
+    try {
+      return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  };
+
+  const app = express();
+  app.disable('x-powered-by');
+  if (options.trustProxy) app.set('trust proxy', 1);
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    if (options.clientDir) {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+      );
+    }
+    next();
+  });
+
+  const writeLimit = rateLimiter(30, 60_000);
+  const readLimit = rateLimiter(240, 60_000);
+
+  const api = express.Router();
+  api.use(express.json({ limit: '4kb' }));
+  api.use((req, res, next) => {
+    const limited = req.method === 'GET' ? readLimit : writeLimit;
+    if (!limited(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'Too many requests' });
+    if (req.method !== 'GET') {
+      if (!isAllowedOrigin(req.headers.origin, req.headers.host)) {
+        return void res.status(403).json({ error: 'Origin not allowed' });
+      }
+      // Requiring JSON blocks simple cross-site form submissions.
+      if (!req.is('application/json')) return void res.status(415).json({ error: 'Expected JSON' });
+    }
+    next();
+  });
+
+  const credentialFor = (req: Request, inviteId: string): string | undefined =>
+    parseCookie(req.headers.cookie ?? '')[seatCookieName(inviteId)];
+
+  const setSeatCookie = (res: Response, inviteId: string, credential: string) => {
+    res.append(
+      'Set-Cookie',
+      stringifySetCookie({
+        name: seatCookieName(inviteId),
+        value: credential,
+        httpOnly: true,
+        secure: options.cookieSecure,
+        sameSite: 'strict',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 90,
+      }),
+    );
+  };
+
+  const inviteParam = (req: Request): string => {
+    const invite = req.params.invite;
+    if (!isInviteId(invite)) throw new RequestError(404, 'This invite link is not valid');
+    return invite;
+  };
+
+  api.post('/tables', (req, res) => {
+    const { hostName, startingStack, smallBlind, bigBlind } = req.body ?? {};
+    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind });
+    setSeatCookie(res, inviteId, credential);
+    res.status(201).json({ inviteId });
+  });
+
+  api.get('/tables/:invite', (req, res) => {
+    const invite = inviteParam(req);
+    res.json(service.tableInfo(invite, credentialFor(req, invite)));
+  });
+
+  api.post('/tables/:invite/join', (req, res) => {
+    const invite = inviteParam(req);
+    const { credential } = service.joinTable(invite, req.body?.name, credentialFor(req, invite));
+    setSeatCookie(res, invite, credential);
+    res.status(201).json({ ok: true });
+  });
+
+  api.get('/tables/:invite/results', (req, res) => {
+    const invite = inviteParam(req);
+    const credential = credentialFor(req, invite);
+    const seated = credential ? service.authenticate(invite, credential) : null;
+    // An invite link alone does not grant access to results.
+    if (!seated) throw new RequestError(403, 'Only players at this table can view its results');
+    res.json(service.results(seated.tableId));
+  });
+
+  api.use((req, res) => void res.status(404).json({ error: 'Not found' }));
+  api.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof RequestError) return void res.status(err.status).json({ error: err.message });
+    const status = (err as { status?: number }).status;
+    if (status && status >= 400 && status < 500) return void res.status(status).json({ error: 'Bad request' });
+    log(`Request failed: ${(err as Error).message}`);
+    res.status(500).json({ error: 'Something went wrong' });
+  });
+  app.use('/api', api);
+
+  if (options.clientDir && fs.existsSync(options.clientDir)) {
+    const clientDir = options.clientDir;
+    app.use(express.static(clientDir, { index: false }));
+    app.get(['/', '/t/:invite'], (_req, res) => res.sendFile(path.join(clientDir, 'index.html')));
+  }
+
+  const httpServer = http.createServer(app);
+  const io = new SocketServer(httpServer, {
+    maxHttpBufferSize: 4096,
+    serveClient: false,
+    allowRequest: (req, callback) => callback(null, isAllowedOrigin(req.headers.origin, req.headers.host)),
+  });
+
+  io.use((socket, next) => {
+    const invite = socket.handshake.auth?.invite;
+    if (!isInviteId(invite)) return next(new Error('invalid-table'));
+    const credential = parseCookie(socket.request.headers.cookie ?? '')[seatCookieName(invite)];
+    const seated = credential ? service.authenticate(invite, credential) : null;
+    if (!seated) return next(new Error('not-seated'));
+    socket.data.tableId = seated.tableId;
+    socket.data.playerId = seated.playerId;
+    next();
+  });
+
+  io.on('connection', (socket: Socket) => {
+    const { tableId, playerId } = socket.data as { tableId: string; playerId: string };
+    const commandLimit = rateLimiter(20, 5_000);
+    const conn = {
+      emit: (event: string, payload?: unknown) => void socket.emit(event, payload),
+      disconnect: () => void socket.disconnect(true),
+    };
+    service.connect(tableId, playerId, conn);
+
+    socket.on('command', (raw: unknown, ack?: unknown) => {
+      if (typeof ack !== 'function') return;
+      if (!service.isCurrentConnection(tableId, playerId, conn)) {
+        return ack({ ok: false, code: 'forbidden', error: 'This seat is active in another window' });
+      }
+      if (!commandLimit(playerId)) return ack({ ok: false, code: 'unavailable', error: 'Slow down' });
+      try {
+        ack(service.handleCommand(tableId, playerId, raw));
+      } catch (err) {
+        log(`Command failed: ${(err as Error).message}`);
+        ack({ ok: false, code: 'unavailable', error: 'Something went wrong' });
+      }
+    });
+
+    socket.on('sync', (ack?: unknown) => {
+      if (typeof ack !== 'function' || !service.isCurrentConnection(tableId, playerId, conn)) return;
+      ack(service.viewFor(tableId, playerId));
+    });
+
+    socket.on('disconnect', () => service.disconnect(tableId, playerId, conn));
+  });
+
+  return {
+    httpServer,
+    service,
+    db,
+    listen: (port = 0) =>
+      new Promise((resolve) => {
+        httpServer.listen(port, () => {
+          const address = httpServer.address();
+          resolve(typeof address === 'object' && address ? address.port : port);
+        });
+      }),
+    close: async () => {
+      service.close();
+      await new Promise<void>((resolve) => io.close(() => resolve()));
+      if (httpServer.listening) await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      db.close();
+    },
+  };
+}

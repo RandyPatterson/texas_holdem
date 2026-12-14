@@ -1,0 +1,578 @@
+import crypto from 'node:crypto';
+import { shuffleDeck } from '../engine/cards';
+import {
+  addPlayer,
+  applyPlayerAction,
+  createTable,
+  ENGINE_SCHEMA_VERSION,
+  EngineError,
+  pauseTable,
+  requestEnd,
+  resumeTable,
+  startNextHand,
+  startSession,
+  type TableState,
+} from '../engine/game';
+import { projectPlayerView } from '../engine/view';
+import type {
+  Card,
+  CommandRequest,
+  CommandResult,
+  HandSummary,
+  PlayerView,
+  ResultsResponse,
+  SessionResultRow,
+  TableInfoResponse,
+  TableSettings,
+} from '../shared/types';
+import { MAX_NAME_LENGTH, MAX_SEATS_PHASE1 } from '../shared/types';
+import { hashCredential, newCredential, randomId } from './auth';
+import type { DB } from './db';
+
+/** Minimal connection surface so the service does not depend on Socket.IO. */
+export interface Connection {
+  emit(event: 'state', view: PlayerView): void;
+  emit(event: 'superseded'): void;
+  disconnect(): void;
+}
+
+export class RequestError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export interface TableServiceOptions {
+  nextHandDelayMs: number;
+  now?: () => Date;
+  /** Unbiased integer in [0, n). Defaults to crypto.randomInt. */
+  randomInt?: (maxExclusive: number) => number;
+  log?: (message: string) => void;
+}
+
+interface Seated {
+  tableId: string;
+  playerId: string;
+}
+
+const PLAYER_ACTIONS = new Set(['fold', 'check', 'call', 'raise', 'allIn']);
+const HOST_ACTIONS = new Set(['start', 'resume', 'endAfterHand']);
+
+export function normalizeName(raw: unknown): string {
+  if (typeof raw !== 'string') throw new RequestError(400, 'Display name is required');
+  const name = raw.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!name) throw new RequestError(400, 'Display name is required');
+  if ([...name].length > MAX_NAME_LENGTH) {
+    throw new RequestError(400, `Display name must be at most ${MAX_NAME_LENGTH} characters`);
+  }
+  if (/\p{C}/u.test(name)) throw new RequestError(400, 'Display name contains invalid characters');
+  return name;
+}
+
+export function parseCommand(raw: unknown): CommandRequest | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { commandId, expectedVersion, payload } = raw as Record<string, unknown>;
+  if (typeof commandId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(commandId)) return null;
+  if (!Number.isSafeInteger(expectedVersion)) return null;
+  if (!payload || typeof payload !== 'object') return null;
+  const p = payload as Record<string, unknown>;
+  if (p.kind === 'host' && typeof p.action === 'string' && HOST_ACTIONS.has(p.action)) {
+    return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'host', action: p.action as never } };
+  }
+  if (p.kind === 'player' && p.action && typeof p.action === 'object') {
+    const { type, amount } = p.action as Record<string, unknown>;
+    if (typeof type !== 'string' || !PLAYER_ACTIONS.has(type)) return null;
+    if (amount !== undefined && !Number.isSafeInteger(amount)) return null;
+    if (type === 'raise' && amount === undefined) return null;
+    return {
+      commandId,
+      expectedVersion: expectedVersion as number,
+      payload: { kind: 'player', action: { type: type as never, ...(type === 'raise' ? { amount: amount as number } : {}) } },
+    };
+  }
+  return null;
+}
+
+/**
+ * Owns the authoritative table states. All methods run synchronously
+ * (better-sqlite3 is synchronous), so commands for a table are processed one at a
+ * time in arrival order: no two transitions can interleave.
+ */
+export class TableService {
+  private states = new Map<string, TableState>();
+  private connections = new Map<string, Map<string, Connection>>();
+  private timers = new Map<string, NodeJS.Timeout>();
+  private closing = false;
+  private now: () => Date;
+  private randomInt: (n: number) => number;
+  private log: (message: string) => void;
+
+  constructor(private db: DB, private options: TableServiceOptions) {
+    this.now = options.now ?? (() => new Date());
+    this.randomInt = options.randomInt ?? ((n) => crypto.randomInt(n));
+    this.log = options.log ?? ((m) => console.log(m));
+  }
+
+  // ---- Lifecycle -----------------------------------------------------------
+
+  /** Restore unfinished games into a host-resumed pause after a restart. */
+  recoverAfterRestart(): void {
+    const rows = this.db
+      .prepare("SELECT id FROM game_tables WHERE status IN ('running', 'paused')")
+      .all() as { id: string }[];
+    for (const { id } of rows) {
+      try {
+        const state = this.load(id);
+        if (state.status === 'running') {
+          this.runSystem(id, `restart-${state.version}`, 'pause', (s) => pauseTable(s, 'restart'));
+        }
+      } catch (err) {
+        this.log(`Table ${id} could not be recovered: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  close(): void {
+    this.closing = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+  }
+
+  // ---- HTTP-facing operations ---------------------------------------------
+
+  createTable(hostNameRaw: unknown, settingsRaw: unknown): { inviteId: string; credential: string } {
+    const hostName = normalizeName(hostNameRaw);
+    const settings = parseSettings(settingsRaw);
+    const tableId = randomId();
+    const inviteId = randomId();
+    const playerId = randomId();
+    const credential = newCredential();
+    let state: TableState;
+    try {
+      state = createTable(tableId, settings, { playerId, name: hostName });
+    } catch (err) {
+      if (err instanceof EngineError) throw new RequestError(400, err.message);
+      throw err;
+    }
+    const now = this.now().toISOString();
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO game_tables (id, invite_id, status, starting_stack, small_blind, big_blind, host_player_id,
+             state_version, engine_schema_version, state_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(tableId, inviteId, state.status, settings.startingStack, settings.smallBlind, settings.bigBlind,
+          playerId, state.version, ENGINE_SCHEMA_VERSION, JSON.stringify(state), now, now);
+      this.insertPlayer(tableId, playerId, 0, hostName, credential, true, settings.startingStack, now);
+    })();
+    this.states.set(tableId, state);
+    return { inviteId, credential };
+  }
+
+  joinTable(inviteId: string, nameRaw: unknown, existingCredential?: string): { credential: string } {
+    const name = normalizeName(nameRaw);
+    const tableId = this.tableIdForInvite(inviteId);
+    if (!tableId) throw new RequestError(404, 'This invite link is not valid');
+    if (existingCredential && this.authenticate(inviteId, existingCredential)) {
+      throw new RequestError(409, 'You already have a seat at this table');
+    }
+    const state = this.load(tableId);
+    const playerId = randomId();
+    const credential = newCredential();
+    let next: TableState;
+    let seat: number;
+    try {
+      ({ state: next, seat } = addPlayer(state, { playerId, name }));
+    } catch (err) {
+      if (err instanceof EngineError) throw new RequestError(409, err.message);
+      throw err;
+    }
+    const now = this.now().toISOString();
+    this.commit(state, next, { actorId: playerId, commandId: 'join', commandType: 'join' }, () => {
+      this.insertPlayer(tableId, playerId, seat, name, credential, false, state.settings.startingStack, now);
+    });
+    return { credential };
+  }
+
+  tableInfo(inviteId: string, credential?: string): TableInfoResponse {
+    const tableId = this.tableIdForInvite(inviteId);
+    if (!tableId) throw new RequestError(404, 'This invite link is not valid');
+    const state = this.load(tableId);
+    const seatsTaken = state.seats.filter(Boolean).length;
+    const seated = !!(credential && this.authenticate(inviteId, credential));
+    let message: string | null = null;
+    if (!seated) {
+      if (state.status === 'ended') message = 'This session has ended.';
+      else if (seatsTaken >= MAX_SEATS_PHASE1) message = 'This table is full.';
+      else if (state.status !== 'waiting') message = 'This game has already started.';
+    }
+    return {
+      status: state.status,
+      settings: { ...state.settings },
+      seatsTaken,
+      maxSeats: MAX_SEATS_PHASE1,
+      joinable: !seated && message === null,
+      seated,
+      message,
+    };
+  }
+
+  authenticate(inviteId: string, credential: string): Seated | null {
+    if (typeof credential !== 'string' || credential.length < 20 || credential.length > 100) return null;
+    const row = this.db
+      .prepare(
+        `SELECT p.id AS playerId, p.table_id AS tableId FROM players p
+         JOIN game_tables t ON t.id = p.table_id
+         WHERE p.credential_hash = ? AND t.invite_id = ?`,
+      )
+      .get(hashCredential(credential), inviteId) as Seated | undefined;
+    return row ?? null;
+  }
+
+  results(tableId: string): ResultsResponse {
+    const state = this.load(tableId);
+    const hands = (
+      this.db
+        .prepare('SELECT summary_json FROM hands WHERE table_id = ? ORDER BY hand_number DESC LIMIT 200')
+        .all(tableId) as { summary_json: string }[]
+    ).map((r) => JSON.parse(r.summary_json) as HandSummary);
+    const final = state.status === 'ended';
+    const totals = (
+      final
+        ? this.db.prepare(
+            `SELECT r.player_id AS playerId, p.display_name AS name, p.seat, r.initial_allocation AS initialAllocation,
+               r.rebuys, r.closing_stack AS closingStack, r.net_result AS netResult
+             FROM session_results r JOIN players p ON p.id = r.player_id
+             WHERE r.table_id = ? ORDER BY p.seat`,
+          )
+        : this.db.prepare(
+            `SELECT p.id AS playerId, p.display_name AS name, p.seat,
+               COALESCE(SUM(CASE WHEN b.kind = 'initial' THEN b.amount END), 0) AS initialAllocation,
+               COALESCE(SUM(CASE WHEN b.kind = 'rebuy' THEN b.amount END), 0) AS rebuys,
+               p.stack AS closingStack,
+               p.stack - COALESCE(SUM(b.amount), 0) AS netResult
+             FROM players p LEFT JOIN buy_ins b ON b.player_id = p.id
+             WHERE p.table_id = ? GROUP BY p.id ORDER BY p.seat`,
+          )
+    ).all(tableId) as SessionResultRow[];
+    return { status: state.status, hands, totals, final };
+  }
+
+  // ---- Live connections ----------------------------------------------------
+
+  connect(tableId: string, playerId: string, conn: Connection): void {
+    let conns = this.connections.get(tableId);
+    if (!conns) this.connections.set(tableId, (conns = new Map()));
+    const previous = conns.get(playerId);
+    conns.set(playerId, conn);
+    if (previous && previous !== conn) {
+      // Only the newest connection may act for a seat.
+      previous.emit('superseded');
+      previous.disconnect();
+    }
+    this.broadcast(tableId);
+  }
+
+  disconnect(tableId: string, playerId: string, conn: Connection): void {
+    const conns = this.connections.get(tableId);
+    if (this.closing || !conns || conns.get(playerId) !== conn) return;
+    conns.delete(playerId);
+    const state = this.states.get(tableId);
+    if (state?.status === 'running') {
+      // Phase 1 policy: any disconnect pauses play until the host resumes.
+      this.runSystem(tableId, `pause-${state.version}`, 'pause', (s) => pauseTable(s, 'disconnect'));
+    } else {
+      this.broadcast(tableId);
+    }
+  }
+
+  isConnected(tableId: string, playerId: string): boolean {
+    return this.connections.get(tableId)?.has(playerId) ?? false;
+  }
+
+  isCurrentConnection(tableId: string, playerId: string, conn: Connection): boolean {
+    return this.connections.get(tableId)?.get(playerId) === conn;
+  }
+
+  viewFor(tableId: string, playerId: string): PlayerView {
+    const state = this.load(tableId);
+    return projectPlayerView(state, playerId, (id) => this.isConnected(tableId, id));
+  }
+
+  // ---- Commands --------------------------------------------------------------
+
+  handleCommand(tableId: string, actorId: string, raw: unknown): CommandResult {
+    const request = parseCommand(raw);
+    if (!request) return { ok: false, code: 'invalid', error: 'Malformed command' };
+
+    const prior = this.db
+      .prepare('SELECT outcome_json FROM commands WHERE table_id = ? AND actor_id = ? AND command_id = ?')
+      .get(tableId, actorId, request.commandId) as { outcome_json: string } | undefined;
+    if (prior) return { ...(JSON.parse(prior.outcome_json) as CommandResult), duplicate: true };
+
+    let state: TableState;
+    try {
+      state = this.load(tableId);
+    } catch (err) {
+      return { ok: false, code: 'unavailable', error: (err as Error).message };
+    }
+    if (request.expectedVersion !== state.version) {
+      return { ok: false, code: 'stale', error: 'The table has changed; refreshing.' };
+    }
+
+    const now = this.now().toISOString();
+    const { payload } = request;
+    let next: TableState;
+    try {
+      if (payload.kind === 'player') {
+        next = applyPlayerAction(state, actorId, payload.action, now);
+      } else if (payload.action === 'start') {
+        this.requireEveryoneConnected(tableId, state);
+        next = startSession(state, actorId, this.newDeck(), now);
+      } else if (payload.action === 'resume') {
+        this.requireEveryoneConnected(tableId, state);
+        next = resumeTable(state, actorId);
+      } else {
+        next = requestEnd(state, actorId);
+      }
+    } catch (err) {
+      if (err instanceof EngineError) return { ok: false, code: err.code, error: err.message };
+      throw err;
+    }
+
+    try {
+      const committed = this.commit(state, next, {
+        actorId,
+        commandId: request.commandId,
+        commandType: payload.kind === 'player' ? payload.action.type : payload.action,
+        amount: payload.kind === 'player' ? (payload.action.amount ?? null) : null,
+        handNumber: state.hand?.handNumber ?? null,
+      });
+      this.afterCommit(committed);
+      return { ok: true, version: committed.version };
+    } catch (err) {
+      this.log(`Commit failed for table ${tableId}: ${(err as Error).message}`);
+      return { ok: false, code: 'unavailable', error: 'The action could not be saved. Please retry.' };
+    }
+  }
+
+  // ---- Internals -------------------------------------------------------------
+
+  private requireEveryoneConnected(tableId: string, state: TableState): void {
+    const missing = state.seats.filter((s) => s && !this.isConnected(tableId, s.playerId)).map((s) => s!.name);
+    if (missing.length) throw new EngineError('illegal', `Waiting for ${missing.join(', ')} to connect`);
+  }
+
+  private newDeck(): Card[] {
+    return shuffleDeck(this.randomInt);
+  }
+
+  private runSystem(
+    tableId: string,
+    commandId: string,
+    commandType: string,
+    transition: (state: TableState) => TableState,
+  ): void {
+    const exists = this.db
+      .prepare("SELECT 1 FROM commands WHERE table_id = ? AND actor_id = 'system' AND command_id = ?")
+      .get(tableId, commandId);
+    if (exists) return;
+    try {
+      const state = this.load(tableId);
+      const next = transition(state);
+      if (next === state) {
+        this.broadcast(tableId);
+        return;
+      }
+      const committed = this.commit(state, next, {
+        actorId: 'system',
+        commandId,
+        commandType,
+        handNumber: state.hand?.handNumber ?? null,
+      });
+      this.afterCommit(committed);
+    } catch (err) {
+      if (!(err instanceof EngineError)) this.log(`System ${commandType} failed for ${tableId}: ${(err as Error).message}`);
+      this.broadcast(tableId);
+    }
+  }
+
+  private afterCommit(state: TableState): void {
+    this.broadcast(state.tableId);
+    const existing = this.timers.get(state.tableId);
+    if (existing) clearTimeout(existing);
+    this.timers.delete(state.tableId);
+    if (state.status === 'running' && !state.hand) {
+      const handNumber = state.handsCompleted + 1;
+      const timer = setTimeout(() => {
+        this.timers.delete(state.tableId);
+        this.runSystem(state.tableId, `deal-${handNumber}`, 'deal', (s) =>
+          startNextHand(s, this.newDeck(), this.now().toISOString()),
+        );
+      }, this.options.nextHandDelayMs);
+      this.timers.set(state.tableId, timer);
+    }
+  }
+
+  private broadcast(tableId: string): void {
+    const state = this.states.get(tableId);
+    const conns = this.connections.get(tableId);
+    if (!state || !conns) return;
+    for (const [playerId, conn] of conns) {
+      conn.emit('state', projectPlayerView(state, playerId, (id) => this.isConnected(tableId, id)));
+    }
+  }
+
+  private tableIdForInvite(inviteId: string): string | null {
+    const row = this.db.prepare('SELECT id FROM game_tables WHERE invite_id = ?').get(inviteId) as
+      | { id: string }
+      | undefined;
+    return row?.id ?? null;
+  }
+
+  tableIdFor(inviteId: string): string | null {
+    return this.tableIdForInvite(inviteId);
+  }
+
+  private load(tableId: string): TableState {
+    const cached = this.states.get(tableId);
+    if (cached) return cached;
+    const row = this.db
+      .prepare('SELECT state_json, state_version, engine_schema_version FROM game_tables WHERE id = ?')
+      .get(tableId) as { state_json: string; state_version: number; engine_schema_version: number } | undefined;
+    if (!row) throw new RequestError(404, 'Table not found');
+    if (row.engine_schema_version !== ENGINE_SCHEMA_VERSION) {
+      // Fail safely rather than starting a replacement hand from an unknown snapshot.
+      throw new Error(
+        `Saved game uses engine schema ${row.engine_schema_version}; this server supports ${ENGINE_SCHEMA_VERSION}`,
+      );
+    }
+    const state = JSON.parse(row.state_json) as TableState;
+    if (state.version !== row.state_version) throw new Error('Saved game state version mismatch');
+    this.states.set(tableId, state);
+    return state;
+  }
+
+  private insertPlayer(
+    tableId: string,
+    playerId: string,
+    seat: number,
+    name: string,
+    credential: string,
+    isHost: boolean,
+    stack: number,
+    now: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO players (id, table_id, seat, display_name, name_key, credential_hash, is_host, stack, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(playerId, tableId, seat, name, name.toLocaleLowerCase(), hashCredential(credential), isHost ? 1 : 0, stack, now);
+    this.db
+      .prepare(`INSERT INTO buy_ins (table_id, player_id, kind, amount, created_at) VALUES (?, ?, 'initial', ?, ?)`)
+      .run(tableId, playerId, stack, now);
+  }
+
+  /**
+   * Persist a transition atomically: state snapshot, command outcome, and any
+   * settlement or session results. In-memory state changes only after commit.
+   */
+  private commit(
+    prev: TableState,
+    next: TableState,
+    meta: { actorId: string; commandId: string; commandType: string; amount?: number | null; handNumber?: number | null },
+    extra?: () => void,
+  ): TableState {
+    const committed: TableState = { ...next, version: prev.version + 1 };
+    const now = this.now().toISOString();
+    const tableId = prev.tableId;
+    const outcome: CommandResult = { ok: true, version: committed.version };
+
+    this.db.transaction(() => {
+      extra?.();
+      const updated = this.db
+        .prepare(
+          `UPDATE game_tables SET state_json = ?, status = ?, state_version = ?, updated_at = ?,
+             ended_at = CASE WHEN ? = 'ended' THEN COALESCE(ended_at, ?) ELSE ended_at END
+           WHERE id = ? AND state_version = ?`,
+        )
+        .run(JSON.stringify(committed), committed.status, committed.version, now, committed.status, now, tableId, prev.version);
+      if (updated.changes !== 1) throw new Error('Table state changed concurrently');
+
+      this.db
+        .prepare(
+          `INSERT INTO commands (table_id, actor_id, command_id, hand_number, command_type, amount, resulting_version,
+             outcome_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(tableId, meta.actorId, meta.commandId, meta.handNumber ?? null, meta.commandType, meta.amount ?? null,
+          committed.version, JSON.stringify(outcome), now);
+
+      if (committed.handsCompleted > prev.handsCompleted && committed.lastHand) {
+        this.recordHand(tableId, committed, committed.lastHand);
+      }
+      if (!committed.hand) {
+        const setStack = this.db.prepare('UPDATE players SET stack = ? WHERE id = ?');
+        for (const seat of committed.seats) if (seat) setStack.run(seat.stack, seat.playerId);
+      }
+      if (committed.status === 'ended' && prev.status !== 'ended') {
+        this.recordSessionResults(tableId, committed, now);
+      }
+    })();
+
+    this.states.set(tableId, committed);
+    return committed;
+  }
+
+  private recordHand(tableId: string, state: TableState, summary: HandSummary): void {
+    const info = this.db
+      .prepare(
+        `INSERT INTO hands (table_id, hand_number, button_seat, board_json, summary_json, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(tableId, summary.handNumber, summary.buttonSeat, JSON.stringify(summary.board), JSON.stringify(summary),
+        summary.completedAt);
+    const handId = info.lastInsertRowid;
+    const insert = this.db.prepare(
+      'INSERT INTO hand_awards (hand_id, pot_index, kind, player_id, amount) VALUES (?, ?, ?, ?, ?)',
+    );
+    for (const award of summary.awards) {
+      for (const w of award.winners) if (w.amount > 0) insert.run(handId, award.potIndex, 'pot', w.playerId, w.amount);
+    }
+    for (const r of summary.refunds) insert.run(handId, -1, 'refund', state.seats[r.seat]!.playerId, r.amount);
+  }
+
+  private recordSessionResults(tableId: string, state: TableState, now: string): void {
+    const buyIns = this.db.prepare(
+      `SELECT COALESCE(SUM(CASE WHEN kind = 'initial' THEN amount END), 0) AS initial,
+              COALESCE(SUM(CASE WHEN kind = 'rebuy' THEN amount END), 0) AS rebuys
+       FROM buy_ins WHERE player_id = ?`,
+    );
+    const insert = this.db.prepare(
+      `INSERT INTO session_results (table_id, player_id, initial_allocation, rebuys, closing_stack, net_result, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    let net = 0;
+    for (const seat of state.seats) {
+      if (!seat) continue;
+      const { initial, rebuys } = buyIns.get(seat.playerId) as { initial: number; rebuys: number };
+      const result = seat.stack - initial - rebuys;
+      net += result;
+      insert.run(tableId, seat.playerId, initial, rebuys, seat.stack, result, now);
+    }
+    if (net !== 0) throw new Error('Session results do not reconcile to zero');
+  }
+}
+
+function parseSettings(raw: unknown): TableSettings {
+  if (!raw || typeof raw !== 'object') throw new RequestError(400, 'Table settings are required');
+  const r = raw as Record<string, unknown>;
+  const settings = { startingStack: r.startingStack, smallBlind: r.smallBlind, bigBlind: r.bigBlind };
+  for (const [key, value] of Object.entries(settings)) {
+    if (!Number.isSafeInteger(value) || (value as number) <= 0) {
+      throw new RequestError(400, `${key} must be a positive whole number`);
+    }
+  }
+  return settings as TableSettings;
+}
