@@ -4,9 +4,10 @@ import type { CommandPayload, CommandResult, PlayerView } from '../shared/types'
 import { newCommandId } from './api';
 import { releaseSounds, sfx, suppressSounds } from './sound';
 
-export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'superseded' | 'rejected';
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'superseded' | 'rejected' | 'full';
 
-export function useTable(invite: string) {
+/** Live table state over Socket.IO. Observers connect without a seat and receive a read-only view. */
+export function useTable(invite: string, observer = false) {
   const [view, setView] = useState<PlayerView | null>(null);
   const [connection, setConnection] = useState<ConnectionState>('connecting');
   // True once an authoritative state has arrived on the current connection.
@@ -31,7 +32,7 @@ export function useTable(invite: string) {
 
   useEffect(() => {
     let superseded = false;
-    const socket = io({ auth: { invite }, reconnectionDelayMax: 5000 });
+    const socket = io({ auth: observer ? { invite, observer: true } : { invite }, reconnectionDelayMax: 5000 });
     socketRef.current = socket;
 
     socket.on('connect', () => {
@@ -43,6 +44,10 @@ export function useTable(invite: string) {
       suppressSounds();
     });
     socket.on('state', accept);
+    socket.on('observer-full', () => {
+      superseded = true; // do not reconnect
+      setConnection('full');
+    });
     socket.on('superseded', () => {
       superseded = true;
       setConnection('superseded');
@@ -67,7 +72,7 @@ export function useTable(invite: string) {
       socket.removeAllListeners();
       socket.disconnect();
     };
-  }, [invite, accept]);
+  }, [invite, observer, accept]);
 
   const resync = useCallback(() => {
     socketRef.current?.emit('sync', (v: PlayerView) => accept(v));

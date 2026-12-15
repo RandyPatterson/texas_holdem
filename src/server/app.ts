@@ -155,7 +155,7 @@ export function createAppServer(options: Options): AppServer {
   if (options.clientDir && fs.existsSync(options.clientDir)) {
     const clientDir = options.clientDir;
     app.use(express.static(clientDir, { index: false }));
-    app.get(['/', '/t/:invite'], (_req, res) => res.sendFile(path.join(clientDir, 'index.html')));
+    app.get(['/', '/t/:invite', '/observe/:invite'], (_req, res) => res.sendFile(path.join(clientDir, 'index.html')));
   }
 
   const httpServer = http.createServer(app);
@@ -168,6 +168,14 @@ export function createAppServer(options: Options): AppServer {
   io.use((socket, next) => {
     const invite = socket.handshake.auth?.invite;
     if (!isInviteId(invite)) return next(new Error('invalid-table'));
+    if (socket.handshake.auth?.observer === true) {
+      // Observers need only the table link; they get a read-only view without hole cards.
+      const tableId = service.tableIdFor(invite);
+      if (!tableId) return next(new Error('invalid-table'));
+      socket.data.tableId = tableId;
+      socket.data.observer = true;
+      return next();
+    }
     const credential = parseCookie(socket.request.headers.cookie ?? '')[seatCookieName(invite)];
     const seated = credential ? service.authenticate(invite, credential) : null;
     if (!seated) return next(new Error('not-seated'));
@@ -177,12 +185,36 @@ export function createAppServer(options: Options): AppServer {
   });
 
   io.on('connection', (socket: Socket) => {
-    const { tableId, playerId } = socket.data as { tableId: string; playerId: string };
-    const commandLimit = rateLimiter(options.commandsPer5s ?? 20, 5_000);
     const conn = {
       emit: (event: string, payload?: unknown) => void socket.emit(event, payload),
       disconnect: () => void socket.disconnect(true),
     };
+
+    if (socket.data.observer) {
+      const tableId = socket.data.tableId as string;
+      try {
+        if (!service.connectObserver(tableId, conn)) {
+          socket.emit('observer-full');
+          socket.disconnect(true);
+          return;
+        }
+      } catch (err) {
+        log(`Observer connect failed: ${(err as Error).message}`);
+        socket.disconnect(true);
+        return;
+      }
+      socket.on('command', (_raw: unknown, ack?: unknown) => {
+        if (typeof ack === 'function') ack({ ok: false, code: 'forbidden', error: 'Observers cannot act' });
+      });
+      socket.on('sync', (ack?: unknown) => {
+        if (typeof ack === 'function') ack(service.observerView(tableId));
+      });
+      socket.on('disconnect', () => service.disconnectObserver(tableId, conn));
+      return;
+    }
+
+    const { tableId, playerId } = socket.data as { tableId: string; playerId: string };
+    const commandLimit = rateLimiter(options.commandsPer5s ?? 20, 5_000);
     service.connect(tableId, playerId, conn);
 
     socket.on('command', (raw: unknown, ack?: unknown) => {

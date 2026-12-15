@@ -16,7 +16,7 @@ interface SeatProps {
   dealCount: number;
 }
 
-function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
+export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
   const hand = view.hand;
   const toAct = hand?.toActSeat === seat.seat && view.status === 'running';
   const badges: { label: string; short: string; kind: string }[] = [];
@@ -87,23 +87,19 @@ function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
   );
 }
 
-export function TableView({ view }: { view: PlayerView }) {
+/** Cards are dealt one at a time, starting left of the button. */
+export function dealOrder(view: PlayerView): { dealIndex: (seat: number) => number; dealCount: number } {
   const seatCount = view.seats.length;
-  const you = view.seats[view.youSeat]!;
-  // Opponents in clockwise order, starting from the seat to your left.
-  const opponents = Array.from({ length: seatCount - 1 }, (_, i) => view.seats[(view.youSeat + 1 + i) % seatCount]).filter(
-    (s): s is SeatView => !!s,
-  );
-  const compact = opponents.length > 2;
-
-  // Cards are dealt one at a time, starting left of the button.
-  const button = view.hand ? view.buttonSeat ?? 0 : view.lastHand?.buttonSeat ?? 0;
+  const button = view.hand ? (view.buttonSeat ?? 0) : (view.lastHand?.buttonSeat ?? 0);
   const dealtIn = view.seats
     .filter((s): s is SeatView => !!s && (s.inHand || s.hasHiddenCards || !!s.holeCards))
     .map((s) => s.seat)
     .sort((a, b) => ((a - button - 1 + seatCount) % seatCount) - ((b - button - 1 + seatCount) % seatCount));
-  const dealIndex = (seat: number) => Math.max(0, dealtIn.indexOf(seat));
+  return { dealIndex: (seat) => Math.max(0, dealtIn.indexOf(seat)), dealCount: dealtIn.length };
+}
 
+/** Community cards plus the pot and its main/side breakdown. */
+export function CenterBoard({ view }: { view: PlayerView }) {
   const board = view.hand?.board ?? view.lastHand?.board ?? [];
   // Stagger only cards that are new since the last render (a flop, or an all-in runout).
   const shownBoard = useRef<Card[]>([]);
@@ -116,54 +112,62 @@ export function TableView({ view }: { view: PlayerView }) {
   const seatName = (seat: number) => view.seats[seat]?.name ?? `Seat ${seat + 1}`;
 
   return (
+    <div className="center" aria-label="Community cards and pot">
+      <div className="board">
+        {Array.from({ length: 5 }, (_, i) =>
+          board[i] ? (
+            <DealtCard key={board[i]} card={board[i]} delay={Math.max(0, i - alreadyShown) * DEAL_STAGGER_MS} />
+          ) : (
+            <CardSlot key={`slot-${i}`} />
+          ),
+        )}
+      </div>
+      <div className="pot">
+        {view.hand ? (
+          <>
+            <p>
+              Pot: <strong>{view.hand.pot.toLocaleString()}</strong>
+              <span className="street"> · {view.hand.street}</span>
+            </p>
+            {pots.length > 1 && (
+              <ul className="pot-breakdown" aria-label="Pots">
+                {pots.map((p, i) => (
+                  <li key={i} title={`Eligible: ${p.eligibleSeats.map(seatName).join(', ')}`}>
+                    {i === 0 ? 'Main' : `Side ${i}`}: {p.amount.toLocaleString()}
+                    <span className="muted"> ({p.eligibleSeats.length} players)</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : (
+          <p>{view.lastHand ? `Hand #${view.lastHand.handNumber} complete` : 'No hand in progress'}</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function TableView({ view }: { view: PlayerView }) {
+  const seatCount = view.seats.length;
+  const you = view.seats[view.youSeat]!;
+  // Opponents in clockwise order, starting from the seat to your left.
+  const opponents = Array.from({ length: seatCount - 1 }, (_, i) => view.seats[(view.youSeat + 1 + i) % seatCount]).filter(
+    (s): s is SeatView => !!s,
+  );
+  const compact = opponents.length > 2;
+  const { dealIndex, dealCount } = dealOrder(view);
+
+  return (
     <div className="felt">
       <div className={`opponents${compact ? ' compact' : ''}`}>
         {opponents.length === 0 && <p className="muted waiting-seat">Waiting for players to join…</p>}
         {opponents.map((s) => (
-          <Seat
-            key={s.seat}
-            seat={s}
-            view={view}
-            compact={compact}
-            dealIndex={dealIndex(s.seat)}
-            dealCount={dealtIn.length}
-          />
+          <Seat key={s.seat} seat={s} view={view} compact={compact} dealIndex={dealIndex(s.seat)} dealCount={dealCount} />
         ))}
       </div>
-      <div className="center" aria-label="Community cards and pot">
-        <div className="board">
-          {Array.from({ length: 5 }, (_, i) =>
-            board[i] ? (
-              <DealtCard key={board[i]} card={board[i]} delay={Math.max(0, i - alreadyShown) * DEAL_STAGGER_MS} />
-            ) : (
-              <CardSlot key={`slot-${i}`} />
-            ),
-          )}
-        </div>
-        <div className="pot">
-          {view.hand ? (
-            <>
-              <p>
-                Pot: <strong>{view.hand.pot.toLocaleString()}</strong>
-                <span className="street"> · {view.hand.street}</span>
-              </p>
-              {pots.length > 1 && (
-                <ul className="pot-breakdown" aria-label="Pots">
-                  {pots.map((p, i) => (
-                    <li key={i} title={`Eligible: ${p.eligibleSeats.map(seatName).join(', ')}`}>
-                      {i === 0 ? 'Main' : `Side ${i}`}: {p.amount.toLocaleString()}
-                      <span className="muted"> ({p.eligibleSeats.length} players)</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : (
-            <p>{view.lastHand ? `Hand #${view.lastHand.handNumber} complete` : 'No hand in progress'}</p>
-          )}
-        </div>
-      </div>
-      <Seat seat={you} view={view} compact={false} dealIndex={dealIndex(you.seat)} dealCount={dealtIn.length} />
+      <CenterBoard view={view} />
+      <Seat seat={you} view={view} compact={false} dealIndex={dealIndex(you.seat)} dealCount={dealCount} />
     </div>
   );
 }

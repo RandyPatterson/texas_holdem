@@ -1,18 +1,21 @@
-import type { PlayerView, SeatView } from '../shared/types';
+import type { HandSummary, PlayerView, SeatView } from '../shared/types';
 import { buildPots, legalActionsFor, participantIds, type TableState } from './game';
 
 /**
  * Project the authoritative state into what one player may see. This is the
  * only path by which game state leaves the server: the deck, burns, and
  * opponents' unrevealed hole cards are never copied into the result.
+ *
+ * With viewerId null the result is an observer's view: no hole card faces at all
+ * (not even showdown reveals) and no controls; only the winners' hand descriptions.
  */
 export function projectPlayerView(
   state: TableState,
-  viewerId: string,
+  viewerId: string | null,
   connected: (playerId: string) => boolean,
 ): PlayerView {
-  const viewerSeat = state.seats.find((s) => s?.playerId === viewerId);
-  if (!viewerSeat) throw new Error('Viewer is not seated at this table');
+  const viewerSeat = viewerId === null ? null : state.seats.find((s) => s?.playerId === viewerId);
+  if (viewerId !== null && !viewerSeat) throw new Error('Viewer is not seated at this table');
   const hand = state.hand;
 
   const seats: (SeatView | null)[] = state.seats.map((s) => {
@@ -71,9 +74,9 @@ export function projectPlayerView(
     pauseReason: state.pauseReason,
     endRequested: state.endRequested,
     settings: { ...state.settings },
-    youSeat: viewerSeat.seat,
-    youAreHost: viewerSeat.isHost,
-    youShowCards: viewerSeat.showCards !== false,
+    youSeat: viewerSeat?.seat ?? -1,
+    youAreHost: viewerSeat?.isHost ?? false,
+    youShowCards: viewerSeat ? viewerSeat.showCards !== false : false,
     buttonSeat: state.buttonSeat,
     seats,
     hand: hand
@@ -92,10 +95,17 @@ export function projectPlayerView(
           bigBlindSeat: hand.bigBlindSeat,
         }
       : null,
-    legalActions: legalActionsFor(state, viewerId),
-    lastHand: state.lastHand,
-    lastHandOwnCards: state.lastHandHoleCards?.[viewerId] ?? null,
+    legalActions: viewerId === null ? null : legalActionsFor(state, viewerId),
+    lastHand: viewerId === null ? observerSummary(state.lastHand) : state.lastHand,
+    lastHandOwnCards: viewerId === null ? null : (state.lastHandHoleCards?.[viewerId] ?? null),
     handsCompleted: state.handsCompleted,
     notice,
   };
+}
+
+
+/** A completed hand as observers see it: who won what and with which hand type, but never hole cards. */
+function observerSummary(hand: HandSummary | null): HandSummary | null {
+  if (!hand) return null;
+  return { ...hand, reveals: [], mucked: [] };
 }

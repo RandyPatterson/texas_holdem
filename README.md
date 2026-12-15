@@ -135,6 +135,17 @@ survives a process crash or power loss on a filesystem that honors fsync.
   name in the middle of the screen for 5 seconds (split pots and side-pot winners are all named, with their winnings
   and the winning hand), with loud applause over a quieter synthesized crowd shouting "Yeah!" (about ten formant-shaped
   voices; no audio files or speech engine). It does not replay on page load or reconnect.
+- **Observers:** at the bottom of the table page, below the session totals and the invite link, players see an **Observer link** (`/observe/<table id>`, the same id as the
+  invite). Anyone with it can watch live without a seat: an oval table showing all 9 seats (unoccupied ones read
+  "Empty") with each player's name, chips, last action and turn highlight, the community cards, the same deal/flip
+  animations, sounds, turn pacing and winner banner. Below the table, a "Table activity" log groups each hand's full
+  public history so a late or distracted observer can catch up: blinds, every bet/call/raise/check/fold, the flop,
+  turn and river cards as they are dealt, uncalled bets returned, and the winner(s) with the amount and winning hand
+  type. When a new hand starts, earlier hands collapse to a one-line summary (click to reopen). It keeps the last 30
+  hands and follows the newest line unless you have scrolled up to read. Observers are read-only, never receive hole-card
+  faces (not even at showdown; the server strips reveals and mucks), do not affect pausing, and are limited to 50 per
+  table. Because the id is shared, anyone with the observer link could also join
+  while the table is still waiting for players.
 - **Card artwork:** cards are rendered with CSS and Unicode suit symbols with accessible labels; the
   `letele/playing-cards` SVGs are not bundled pending license review.
 

@@ -79,7 +79,8 @@ export function DealtCard({ card, delay = 0, small }: { card: Card | null; delay
 
   useLayoutEffect(() => {
     const el = ref.current;
-    const felt = el?.closest('.felt');
+    // Cards slide from the centre of the table (the player felt or the observer's oval table).
+    const felt = el?.closest('.felt, .oval-table');
     // Measure once: a repeated effect run (StrictMode) would see the card already displaced.
     if (!el || !felt || el.classList.contains('dealing') || prefersReducedMotion()) return;
     const from = felt.getBoundingClientRect();

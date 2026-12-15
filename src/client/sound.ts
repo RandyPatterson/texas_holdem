@@ -53,6 +53,11 @@ export function soundsSuppressed(): boolean {
   return performance.now() < suppressedUntil;
 }
 
+/** True once the browser has allowed audio (after a user gesture). */
+export function audioReady(): boolean {
+  return !!ctx && ctx.state === 'running';
+}
+
 /** Browsers only start audio after a user gesture; call from any click/key handler. */
 export function unlockAudio(): void {
   if (!enabled) return;

@@ -584,3 +584,55 @@ describe('showdown preference over sockets', () => {
     expect(g2.latest().youShowCards).toBe(false);
   });
 });
+
+describe('observers over sockets', () => {
+  it('watch without a seat, cannot act, never receive hole cards, and do not affect pausing', async () => {
+    const { base } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    const observerSocket = io(base, { auth: { invite: inviteId, observer: true }, transports: ['websocket'], reconnection: false });
+    sockets.push(observerSocket);
+    const observed: PlayerView[] = [];
+    observerSocket.on('state', (v: PlayerView) => observed.push(v));
+    await new Promise<void>((resolve, reject) => {
+      observerSocket.once('connect', () => resolve());
+      observerSocket.once('connect_error', reject);
+    });
+
+    const h = await connect(base, inviteId, hostCookie);
+    const g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    const hand = await h.waitFor((v) => !!v.legalActions);
+    const hostCards = hand.seats[hand.youSeat]!.holeCards!;
+    const guestCards = (await g.waitFor((v) => !!v.hand)).seats[g.latest().youSeat]!.holeCards!;
+
+    // Observers cannot send commands.
+    expect(await observerSocket.emitWithAck('command', { commandId: 'observer-cmd-1', expectedVersion: hand.version, payload: player('fold') })).toMatchObject({
+      ok: false,
+      code: 'forbidden',
+    });
+
+    // Play to an all-in showdown; observers see the board and results but never hole cards.
+    await h.send(player('allIn'));
+    await g.waitFor((v) => !!v.legalActions);
+    await g.send(player('call'));
+    await h.waitFor((v) => v.handsCompleted === 1);
+    await new Promise((r) => setTimeout(r, 100));
+    const final = observed.at(-1)!;
+    expect(final.youSeat).toBe(-1);
+    expect(final.lastHand!.board).toHaveLength(5);
+    expect(final.lastHand!.reveals).toEqual([]);
+    for (const v of observed) {
+      const json = JSON.stringify(v);
+      for (const card of [...hostCards, ...guestCards]) expect(json).not.toContain(`"${card}"`);
+    }
+
+    // An observer leaving never pauses the table.
+    observerSocket.disconnect();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(h.latest().status).not.toBe('paused');
+
+    const bad = io(base, { auth: { invite: 'nosuchtable0000000', observer: true }, transports: ['websocket'], reconnection: false });
+    sockets.push(bad);
+    await expect(new Promise((_, reject) => bad.once('connect_error', reject))).rejects.toThrow(/invalid-table/);
+  });
+});

@@ -9,6 +9,7 @@ import { setSoundEnabled, soundEnabled } from './sound';
 import { useTableSounds } from './useTableSounds';
 import { useTurnHold } from './useTurnHold';
 import { useWinBanner, WinBanner } from './WinBanner';
+import { ObserverPage } from './ObserverPage';
 import { HandSummaryView, ResultsPanel } from './Results';
 import { TableView } from './TableView';
 import { useTable } from './useTable';
@@ -31,6 +32,7 @@ function usePath(): string {
 export function App() {
   const path = usePath();
   const match = path.match(/^\/t\/([A-Za-z0-9_-]+)\/?$/);
+  const observe = path.match(/^\/observe\/([A-Za-z0-9_-]+)\/?$/);
   return (
     <div className="app">
       <header className="app-header">
@@ -47,7 +49,15 @@ export function App() {
           <AnimationToggle />
         </div>
       </header>
-      <main>{match ? <TablePage invite={match[1]} /> : <CreateTablePage />}</main>
+      <main>
+        {observe ? (
+          <ObserverPage invite={observe[1]} />
+        ) : match ? (
+          <TablePage invite={match[1]} />
+        ) : (
+          <CreateTablePage />
+        )}
+      </main>
     </div>
   );
 }
@@ -270,14 +280,13 @@ function TablePage({ invite }: { invite: string }) {
   );
 }
 
-function InviteLink() {
-  const url = window.location.href;
+function LinkField({ id, label, url, hint }: { id: string; label: string; url: string; hint?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="invite">
-      <label htmlFor="invite-url">Invite link</label>
+      <label htmlFor={id}>{label}</label>
       <div className="raise-row">
-        <input id="invite-url" readOnly value={url} onFocus={(e) => e.target.select()} />
+        <input id={id} readOnly value={url} onFocus={(e) => e.target.select()} />
         <button
           type="button"
           className="btn small"
@@ -286,6 +295,23 @@ function InviteLink() {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
+      {hint && <p className="hint">{hint}</p>}
+    </div>
+  );
+}
+
+/** The join link (while players can still sit down) and, below it, the observer link. */
+function TableLinks({ invite, joinable }: { invite: string; joinable: boolean }) {
+  const origin = window.location.origin;
+  return (
+    <div className="table-links">
+      {joinable && <LinkField id="invite-url" label="Invite link" url={`${origin}/t/${invite}`} />}
+      <LinkField
+        id="observer-url"
+        label="Observer link"
+        url={`${origin}/observe/${invite}`}
+        hint="Anyone with this link can watch the table; players' cards always stay face-down."
+      />
     </div>
   );
 }
@@ -376,8 +402,6 @@ function Game({ invite }: { invite: string }) {
         </div>
       )}
 
-      {view.status === 'waiting' && <InviteLink />}
-
       {view.lastHand && (
         <section className="panel last-hand" aria-label="Last hand">
           <h2>Hand #{view.lastHand.handNumber}</h2>
@@ -386,6 +410,8 @@ function Game({ invite }: { invite: string }) {
       )}
 
       <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}`} />
+
+      {view.status !== 'ended' && <TableLinks invite={invite} joinable={view.status === 'waiting'} />}
     </div>
   );
 }

@@ -59,6 +59,7 @@ interface Seated {
   playerId: string;
 }
 
+const MAX_OBSERVERS_PER_TABLE = 50;
 const PLAYER_ACTIONS = new Set(['fold', 'check', 'call', 'raise', 'allIn']);
 const HOST_ACTIONS = new Set(['start', 'resume', 'endAfterHand']);
 
@@ -108,6 +109,7 @@ export function parseCommand(raw: unknown): CommandRequest | null {
 export class TableService {
   private states = new Map<string, TableState>();
   private connections = new Map<string, Map<string, Connection>>();
+  private observers = new Map<string, Set<Connection>>();
   private timers = new Map<string, NodeJS.Timeout>();
   private closing = false;
   private now: () => Date;
@@ -322,6 +324,26 @@ export class TableService {
     return projectPlayerView(state, playerId, (id) => this.isConnected(tableId, id));
   }
 
+  // ---- Observers (read-only; never see hole cards; do not affect pausing) ----
+
+  observerView(tableId: string): PlayerView {
+    return projectPlayerView(this.load(tableId), null, (id) => this.isConnected(tableId, id));
+  }
+
+  /** Returns false when the table already has the maximum number of observers. */
+  connectObserver(tableId: string, conn: Connection): boolean {
+    let set = this.observers.get(tableId);
+    if (!set) this.observers.set(tableId, (set = new Set()));
+    if (set.size >= MAX_OBSERVERS_PER_TABLE) return false;
+    set.add(conn);
+    conn.emit('state', this.observerView(tableId));
+    return true;
+  }
+
+  disconnectObserver(tableId: string, conn: Connection): void {
+    this.observers.get(tableId)?.delete(conn);
+  }
+
   // ---- Commands --------------------------------------------------------------
 
   handleCommand(tableId: string, actorId: string, raw: unknown): CommandResult {
@@ -452,10 +474,15 @@ export class TableService {
 
   private broadcast(tableId: string): void {
     const state = this.states.get(tableId);
-    const conns = this.connections.get(tableId);
-    if (!state || !conns) return;
+    const conns = this.connections.get(tableId) ?? new Map<string, Connection>();
+    if (!state) return;
     for (const [playerId, conn] of conns) {
       conn.emit('state', projectPlayerView(state, playerId, (id) => this.isConnected(tableId, id)));
+    }
+    const watching = this.observers.get(tableId);
+    if (watching?.size) {
+      const view = projectPlayerView(state, null, (id) => this.isConnected(tableId, id));
+      for (const conn of watching) conn.emit('state', view);
     }
   }
 
