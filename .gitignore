@@ -4,3 +4,8 @@ data/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.ps1
+/infra/azure-host.bicep
+/infra/azure-host.json
+/infra/install-host.sh
+/tests/azure-host-installer.Tests.sh

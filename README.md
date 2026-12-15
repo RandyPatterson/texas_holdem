@@ -62,7 +62,7 @@ separate cookie jars (e.g. one normal and one private window, or `localhost` vs 
 ## Deploying the preview
 
 Run one instance behind HTTPS (a reverse proxy such as Caddy or nginx terminating TLS and forwarding
-WebSockets). Hosting provider is still TBD; the container image is provider-neutral:
+WebSockets). The container image is provider-neutral:
 
 ```sh
 docker build -t holdem-preview .
@@ -70,6 +70,105 @@ docker run -d --name holdem -p 3000:3000 -e TRUST_PROXY=true -v holdem-data:/dat
 ```
 
 The database lives on the `/data` volume. Never run two instances against the same database.
+
+### Local Azure hosting scripts (not committed)
+
+`azure-host.ps1`, `infra/azure-host.bicep`, and `infra/install-host.sh` provision the
+budget single-VM host and install the app behind HTTPS.
+These are local-only files: Git ignores all PowerShell scripts and these deployment files,
+and Docker excludes them from its build context. A fresh clone will not include them.
+
+Requires PowerShell 7+, Azure CLI (with Bicep support), `az login`, Docker Desktop
+running Linux containers, OpenSSH `ssh`/`scp`, an existing SSH key pair, and permission
+to deploy into the chosen subscription. If needed, run
+`az bicep install` and generate a key with `ssh-keygen -t ed25519`. Keep the private key local.
+
+```powershell
+$subscription = '<subscription GUID>'
+.\azure-host.ps1 deploy -SubscriptionId $subscription -SshSourceCidr '<your public IPv4>/32'
+.\azure-host.ps1 stop -SubscriptionId $subscription
+.\azure-host.ps1 start -SubscriptionId $subscription
+.\azure-host.ps1 delete -SubscriptionId $subscription  # prompts; permanently deletes data too
+```
+
+Running `.\azure-host.ps1 deploy` prompts for the subscription ID and SSH source CIDR.
+Enter your current **public IPv4 address followed by `/32`** for the CIDR, not your
+computer's local/LAN address or the Azure VM's address. Supplying `-SshSourceCidr`
+skips that prompt; use explicit parameters for unattended execution. Blank or invalid
+CIDRs and unrestricted `0.0.0.0/0` are rejected before contacting Azure.
+
+Defaults: resource group `private-holdem-rg`, VM `private-holdem`, location `eastus`,
+SSH user `azureuser`, and public key `$HOME\.ssh\id_ed25519.pub`. Override with
+`-ResourceGroup`, `-VmName`, `-Location`, `-AdminUsername`, `-SshPublicKeyPath`, and
+`-SshPrivateKeyPath` (default `$HOME\.ssh\id_ed25519`). The private key never leaves
+your machine. SSH is non-interactive; load passphrase-protected keys into `ssh-agent`.
+Use the same settings on subsequent deploys; start/stop/delete only need the subscription,
+resource group, and VM name. All commands support `-WhatIf`.
+
+Deploy is re-entrant: an incremental ARM deployment reconciles named resources without
+recreating the VM or formatting its existing disk. Rerun after an interrupted deployment.
+It refuses to adopt a resource group without this script's ownership tag, starts the VM,
+and prints its public IP, Azure DNS hostname, and verified HTTPS app URL.
+Repeated start/stop calls are safe.
+Changing an existing VM's location, username, or SSH key is not a supported migration.
+There is no automatic switch to a more expensive SKU if B1s is unavailable.
+
+Resources: one Ubuntu 22.04 `Standard_B1s` VM (1 vCPU / 1 GiB), a 32 GiB Standard SSD
+OS disk, a Standard static public IPv4/DNS name, and a VNet/NIC/firewall. Only TCP 80/443
+are public; SSH is limited to the supplied IPv4 CIDR. App ports 3000/3001 are not exposed.
+There is no load balancer, paid container registry, Bastion, NAT gateway, or managed database.
+
+Deploy builds the current working tree using the existing Dockerfile for `linux/amd64`
+and downloads the official `caddy:2` image locally. It copies both images over SSH: no
+registry account or uploading your code to a registry is required. Builds finish before
+Azure resources are created/updated. Allow local disk space for the image archive.
+
+On the VM, deploy installs Ubuntu's Docker package if missing, enables its service,
+loads the images, and starts `holdem` and `holdem-proxy` with automatic restart policies
+and bounded Docker logs. Caddy obtains a publicly trusted certificate for the Azure DNS
+hostname and proxies HTTPS/WebSockets to the app on a private Docker network.
+`TRUST_PROXY=true` is set; only the proxy publishes host ports. The client must be able
+to reach SSH from `-SshSourceCidr` and HTTPS on 443; the VM needs outbound package/ACME access.
+SSH accepts new host keys on first connection but refuses changed keys; verify the VM
+identity before removing a stale known-host entry after deleting/recreating the host.
+
+SQLite stays in the `holdem-data` Docker volume on the persistent OS disk. Deploy never
+deletes that volume; before replacing a running app it creates an integrity-checked
+online backup under `/data/backups/`. Certificate volumes are also retained.
+Redeploys interrupt active games; finish games first. Failed deployments are surfaced,
+not silently rolled back; rerun deploy after fixing the reported error. Temporary image
+archives are cleaned up. Old Docker images are not automatically pruned; monitor disk
+usage and remove unused images when appropriate.
+
+Deploy only succeeds after the app responds over HTTPS with the frontend HTML; it waits
+for SSH, app startup, and certificate issuance, with bounded retries. Start verifies
+the VM power state only; existing containers restart automatically unless manually stopped.
+
+Stop waits for **deallocation**, stopping compute billing while retaining the disk,
+database, and static IP. Disk and IP charges continue (roughly $6/month combined in East US;
+about $14/month total when always running, before extras). Start resumes compute billing.
+Stop games before stopping the VM; interrupted games require host resume after restart.
+Off-host backups remain necessary; deleting the resource group deletes its disks.
+
+Delete refuses resource groups without this script's ownership tag, asks for explicit
+confirmation, waits for deletion, and verifies the group is gone. It removes **every
+resource in the group**, including the database and on-VM backups, not only the named VM.
+Do not add unrelated resources to this dedicated group. Repeating delete on an absent
+group is safe. For unattended deletion only, `-Force` skips the irreversible-data-loss
+prompt; it does not bypass ownership checks or `-WhatIf`. No resources are deleted merely
+by editing or testing these scripts.
+
+Local validation (the PowerShell tests mock Azure CLI and make no Azure changes):
+
+```powershell
+az bicep build --file .\infra\azure-host.bicep --stdout > $null
+pwsh -NoProfile -File .\tests\azure-host.Tests.ps1
+docker build --platform linux/amd64 -t holdem-host-validation:local .
+docker run --rm --user 0 --entrypoint bash --mount "type=bind,source=$($PWD.Path),target=/validation,readonly" holdem-host-validation:local -c "sed 's/\r$//' /validation/tests/azure-host-installer.Tests.sh | bash"
+```
+
+The Linux installer test runs only in the disposable container and mocks Docker/system
+commands; do not run the root installer directly on your workstation.
 
 ### Backup and restore
 
