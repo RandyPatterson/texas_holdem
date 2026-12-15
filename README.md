@@ -125,12 +125,40 @@ Azure resources are created/updated. Allow local disk space for the image archiv
 
 On the VM, deploy installs Ubuntu's Docker package if missing, enables its service,
 loads the images, and starts `holdem` and `holdem-proxy` with automatic restart policies
-and bounded Docker logs. Caddy obtains a publicly trusted certificate for the Azure DNS
-hostname and proxies HTTPS/WebSockets to the app on a private Docker network.
+and bounded Docker logs. Caddy obtains and automatically renews a free Let's Encrypt
+certificate for the selected hostname and proxies HTTPS/WebSockets to the app on a private Docker network.
 `TRUST_PROXY=true` is set; only the proxy publishes host ports. The client must be able
 to reach SSH from `-SshSourceCidr` and HTTPS on 443; the VM needs outbound package/ACME access.
 SSH accepts new host keys on first connection but refuses changed keys; verify the VM
 identity before removing a stale known-host entry after deleting/recreating the host.
+
+#### Custom domain: poker.azureinsiders.com
+
+If Namecheap hosts DNS for `azureinsiders.com`, open **Domain List > Manage > Advanced DNS**
+and add an **A Record** with host **poker**, value **the VM's static public IPv4**, and
+TTL **Automatic**. Remove conflicting records for `poker`; do not add an AAAA record unless
+IPv6 is configured on the VM. If DNS is hosted elsewhere, create the record there instead.
+No Namecheap API credentials, DNS plugin, or paid certificate are needed.
+
+After DNS points to the VM, deploy with the hostname (no scheme or trailing slash):
+
+```powershell
+Resolve-DnsName poker.azureinsiders.com -Type A
+.\azure-host.ps1 deploy -SubscriptionId $subscription -SshSourceCidr '<your public IPv4>/32' -DomainName poker.azureinsiders.com
+```
+
+Supply `-DomainName poker.azureinsiders.com` on **every deploy** to retain this configuration.
+Without it, deploy uses the Azure DNS hostname as before. SSH always uses the Azure hostname;
+HTTPS readiness checks use the custom domain. The VM's public IP is printed during deployment.
+On a new host, set the DNS record when that IP is available; if issuance times out waiting for
+DNS, fix the record, wait for propagation, and rerun the same deployment.
+
+Caddy is configured explicitly for Let's Encrypt production ACME, with certificates retained
+in `holdem-caddy-data` across redeploys. Ports 80/443 must remain publicly reachable and the VM
+needs outbound HTTPS. If restrictive CAA records exist, allow `letsencrypt.org`. Keep the VM
+running for certificate issuance/renewal; after a long deallocation, allow time for renewal.
+Visit `https://poker.azureinsiders.com/`; for failures run `sudo docker logs --tail 100 holdem-proxy`
+on the VM. This configures a single hostname, not a wildcard certificate.
 
 SQLite stays in the `holdem-data` Docker volume on the persistent OS disk. Deploy never
 deletes that volume; before replacing a running app it creates an integrity-checked
@@ -257,6 +285,18 @@ survives a process crash or power loss on a filesystem that honors fsync.
   faces (not even at showdown; the server strips reveals and mucks), do not affect pausing, and are limited to 50 per
   table. Because the id is shared, anyone with the observer link could also join
   while the table is still waiting for players.
+- **Table numbers:** each new table gets a random six-digit number (100000–999999, chosen with a secure random
+  generator), so links look like `/t/483920` and `/observe/483920`. Numbers are unique among the tables the server
+  still keeps; a clash with an existing table is retried, and if no free number is found after 25 tries creating the
+  table fails with "No table numbers are available right now". Tables created before this change keep their long
+  invite links, which still work. Internal ids and seat credentials are unchanged.
+  Six-digit numbers are guessable: anyone who guesses one can watch that table or take a seat while it is still
+  waiting for players. Cards, seats and results stay protected, and the per-address request limit slows guessing.
+- **Completed-table cleanup:** a table that has **ended** is deleted, with all its players, commands, hands, awards
+  and session results, 24 hours after it ended (purged at exactly 24 hours). The server checks at startup and then
+  hourly. Waiting, running and paused tables are never purged, however old. After cleanup the table's links and results
+  are gone; its number can be given to a new table, so an old link may then open a different table. Keep a backup
+  (`npm run backup`) if you want results for longer.
 - **Card artwork:** cards are rendered with CSS and Unicode suit symbols with accessible labels; the
   `letele/playing-cards` SVGs are not bundled pending license review.
 

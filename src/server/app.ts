@@ -21,6 +21,8 @@ type Options = Pick<ServerConfig, 'databasePath' | 'allowedOrigins' | 'cookieSec
   log?: (message: string) => void;
   /** Player commands allowed per 5-second window (abuse protection; humans act far slower). */
   commandsPer5s?: number;
+  /** How often expired ended tables are purged. Defaults to hourly. */
+  cleanupIntervalMs?: number;
 };
 
 /** Simple fixed-window limiter keyed by client address. */
@@ -44,6 +46,8 @@ export function createAppServer(options: Options): AppServer {
   const db = openDatabase(options.databasePath);
   const service = new TableService(db, { nextHandDelayMs: options.nextHandDelayMs, log });
   service.recoverAfterRestart();
+  // Purges ended tables older than 24 hours at startup, then hourly; stopped by service.close().
+  service.startCleanup(options.cleanupIntervalMs ?? 60 * 60 * 1000);
 
   const isAllowedOrigin = (origin: string | undefined, host: string | undefined): boolean => {
     if (!origin) return true; // Non-browser clients; browsers always send Origin on cross-site requests.

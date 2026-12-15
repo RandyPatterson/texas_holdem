@@ -192,6 +192,30 @@ describe('table HTTP API', () => {
     const { inviteId } = await setupTable(base);
     await expect(connect(base, inviteId, 'th_x=forged')).rejects.toThrow(/not-seated/);
   });
+
+  it('serves six-digit table numbers and keeps legacy invite links working', async () => {
+    const { base, server } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    expect(inviteId).toMatch(/^[1-9]\d{5}$/);
+    expect(hostCookie.startsWith(`th_${inviteId}=`)).toBe(true);
+    expect((await fetch(`${base}/api/tables/000000`)).status).toBe(404);
+    const unused = inviteId === '999999' ? '100000' : String(Number(inviteId) + 1);
+    expect((await fetch(`${base}/api/tables/${unused}`)).status).toBe(404);
+
+    // A table created before table numbers keeps its original long invite id.
+    const legacy = 'LegacyInvite_0123456789';
+    server.db.prepare('UPDATE game_tables SET invite_id = ? WHERE invite_id = ?').run(legacy, inviteId);
+    const asLegacy = (cookie: string) => cookie.replace(`th_${inviteId}=`, `th_${legacy}=`);
+    const info = await (await fetch(`${base}/api/tables/${legacy}`, { headers: { cookie: asLegacy(hostCookie) } })).json();
+    expect(info).toMatchObject({ seated: true, seatsTaken: 2 });
+    const h = await connect(base, legacy, asLegacy(hostCookie));
+    await connect(base, legacy, asLegacy(guestCookie));
+    const watcher = io(base, { auth: { invite: legacy, observer: true }, transports: ['websocket'], reconnection: false });
+    sockets.push(watcher);
+    const seen = new Promise<PlayerView>((resolve) => watcher.once('state', resolve));
+    expect(await h.send(host('start'))).toMatchObject({ ok: true });
+    expect((await seen).youSeat).toBe(-1);
+  });
 });
 
 describe('heads-up game over sockets', () => {

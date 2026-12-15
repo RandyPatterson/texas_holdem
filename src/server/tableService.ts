@@ -30,7 +30,7 @@ import type {
   TableSettings,
 } from '../shared/types';
 import { MAX_NAME_LENGTH } from '../shared/types';
-import { hashCredential, newCredential, randomId } from './auth';
+import { hashCredential, newCredential, randomId, randomTableNumber } from './auth';
 import type { DB } from './db';
 
 /** Minimal connection surface so the service does not depend on Socket.IO. */
@@ -51,6 +51,10 @@ export interface TableServiceOptions {
   now?: () => Date;
   /** Unbiased integer in [0, n). Defaults to crypto.randomInt. */
   randomInt?: (maxExclusive: number) => number;
+  /** Candidate six-digit table number for a new table. Defaults to a secure random one. */
+  tableNumber?: () => string;
+  /** How long an ended table is kept before it is purged. Defaults to 24 hours. */
+  retentionMs?: number;
   log?: (message: string) => void;
 }
 
@@ -60,6 +64,9 @@ interface Seated {
 }
 
 const MAX_OBSERVERS_PER_TABLE = 50;
+/** Attempts to find an unused table number before reporting that none are available. */
+export const MAX_TABLE_NUMBER_ATTEMPTS = 25;
+export const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const PLAYER_ACTIONS = new Set(['fold', 'check', 'call', 'raise', 'allIn']);
 const HOST_ACTIONS = new Set(['start', 'resume', 'endAfterHand']);
 
@@ -112,13 +119,18 @@ export class TableService {
   private observers = new Map<string, Set<Connection>>();
   private timers = new Map<string, NodeJS.Timeout>();
   private closing = false;
+  private cleanupTimer: NodeJS.Timeout | null = null;
   private now: () => Date;
   private randomInt: (n: number) => number;
+  private tableNumber: () => string;
+  private retentionMs: number;
   private log: (message: string) => void;
 
   constructor(private db: DB, private options: TableServiceOptions) {
     this.now = options.now ?? (() => new Date());
     this.randomInt = options.randomInt ?? ((n) => crypto.randomInt(n));
+    this.tableNumber = options.tableNumber ?? randomTableNumber;
+    this.retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
     this.log = options.log ?? ((m) => console.log(m));
   }
 
@@ -143,8 +155,78 @@ export class TableService {
 
   close(): void {
     this.closing = true;
+    this.stopCleanup();
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+  }
+
+  /** Purge expired ended tables now, then every `intervalMs` until `close()`. */
+  startCleanup(intervalMs: number): void {
+    this.stopCleanup();
+    this.runCleanup();
+    this.cleanupTimer = setInterval(() => this.runCleanup(), intervalMs);
+    this.cleanupTimer.unref();
+  }
+
+  stopCleanup(): void {
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    this.cleanupTimer = null;
+  }
+
+  private runCleanup(): void {
+    try {
+      const purged = this.purgeExpiredTables();
+      if (purged) this.log(`Purged ${purged} ended table(s) older than the retention period`);
+    } catch (err) {
+      this.log(`Table cleanup failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Delete every ended table whose `ended_at` is at least the retention period ago, with all its
+   * records, in one transaction. Waiting, running and paused tables are never purged. Its table
+   * number becomes free for reuse. Returns the number of tables purged.
+   */
+  purgeExpiredTables(): number {
+    const cutoff = new Date(this.now().getTime() - this.retentionMs).toISOString();
+    const ids = (
+      this.db
+        .prepare("SELECT id FROM game_tables WHERE status = 'ended' AND ended_at IS NOT NULL AND ended_at <= ?")
+        .all(cutoff) as { id: string }[]
+    ).map((r) => r.id);
+    if (!ids.length) return 0;
+
+    // Children before parents so foreign keys are never violated.
+    const statements = [
+      'DELETE FROM hand_awards WHERE hand_id IN (SELECT id FROM hands WHERE table_id = ?)',
+      'DELETE FROM hands WHERE table_id = ?',
+      'DELETE FROM session_results WHERE table_id = ?',
+      'DELETE FROM buy_ins WHERE table_id = ?',
+      'DELETE FROM commands WHERE table_id = ?',
+      'DELETE FROM players WHERE table_id = ?',
+      'DELETE FROM game_tables WHERE id = ?',
+    ].map((sql) => this.db.prepare(sql));
+    this.db.transaction(() => {
+      for (const id of ids) for (const stmt of statements) stmt.run(id);
+    })();
+
+    for (const id of ids) this.forget(id);
+    return ids.length;
+  }
+
+  /** Drop cached state, timers and live connections for a table that no longer exists. */
+  private forget(tableId: string): void {
+    this.states.delete(tableId);
+    const timer = this.timers.get(tableId);
+    if (timer) clearTimeout(timer);
+    this.timers.delete(tableId);
+    const players = this.connections.get(tableId);
+    const watchers = this.observers.get(tableId);
+    // Remove the maps first so the disconnect handlers find nothing left to update.
+    this.connections.delete(tableId);
+    this.observers.delete(tableId);
+    for (const conn of players?.values() ?? []) conn.disconnect();
+    for (const conn of watchers ?? []) conn.disconnect();
   }
 
   // ---- HTTP-facing operations ---------------------------------------------
@@ -153,7 +235,6 @@ export class TableService {
     const hostName = normalizeName(hostNameRaw);
     const settings = parseSettings(settingsRaw);
     const tableId = randomId();
-    const inviteId = randomId();
     const playerId = randomId();
     const credential = newCredential();
     let state: TableState;
@@ -164,7 +245,7 @@ export class TableService {
       throw err;
     }
     const now = this.now().toISOString();
-    this.db.transaction(() => {
+    const insertTable = this.db.transaction((inviteId: string) => {
       this.db
         .prepare(
           `INSERT INTO game_tables (id, invite_id, status, starting_stack, small_blind, big_blind, host_player_id,
@@ -174,9 +255,21 @@ export class TableService {
         .run(tableId, inviteId, state.status, settings.startingStack, settings.smallBlind, settings.bigBlind,
           playerId, state.version, ENGINE_SCHEMA_VERSION, JSON.stringify(state), now, now);
       this.insertPlayer(tableId, playerId, 0, hostName, credential, true, settings.startingStack, now);
-    })();
-    this.states.set(tableId, state);
-    return { inviteId, credential };
+    });
+    // The UNIQUE constraint on invite_id is the source of truth for collisions among retained tables.
+    for (let attempt = 0; attempt < MAX_TABLE_NUMBER_ATTEMPTS; attempt++) {
+      const inviteId = this.tableNumber();
+      try {
+        insertTable(inviteId);
+      } catch (err) {
+        if (isInviteCollision(err)) continue;
+        throw err;
+      }
+      this.states.set(tableId, state);
+      return { inviteId, credential };
+    }
+    this.log(`No unused table number found after ${MAX_TABLE_NUMBER_ATTEMPTS} attempts`);
+    throw new RequestError(503, 'No table numbers are available right now. Please try again later.');
   }
 
   joinTable(inviteId: string, nameRaw: unknown, existingCredential?: string): { credential: string } {
@@ -622,6 +715,11 @@ export class TableService {
     }
     if (net !== 0) throw new Error('Session results do not reconcile to zero');
   }
+}
+
+function isInviteCollision(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  return e?.code === 'SQLITE_CONSTRAINT_UNIQUE' && /game_tables\.invite_id/.test(e.message ?? '');
 }
 
 function parseSettings(raw: unknown): TableSettings {

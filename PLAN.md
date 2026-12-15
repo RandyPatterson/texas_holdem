@@ -145,6 +145,7 @@ Changes beyond the plan's steps:
 - Showdown privacy option (requested during review): each player can turn off "Show my hand at showdown"; their losing hands are then mucked server-side, while any pot winner is always shown.
 - Observer page (requested after approval; the PRD listed spectators as a non-goal, so this is a scope addition): `/observe/<table id>` shows a read-only oval table with all 9 seats ("Empty" when unoccupied), names, turn highlight, community cards, animations, sounds, and an auto-scrolling activity log (every action, street cards and winners per hand; earlier hands collapse when a new one starts); hole-card faces are never sent to observers.
 - Bug fix (reported during review): after a disconnect pause, play now resumes automatically once every participant is back instead of waiting for the host, and busted players no longer pause or block the table. A pause after a server restart still requires the host to resume.
+- Table numbers and cleanup (see [Plan-readable-table-names.md](./Plan-readable-table-names.md)): new tables use random six-digit numbers in their links (collision-retried, bounded, legacy links still accepted), and ended tables are purged with all their records 24 hours after ending, at startup and hourly.
 
 Conventions decided 2026-12-14: simple moving button with no dead button; the price to play is always the full big blind, with a short big blind all-in for what they have (the excess forms a side pot), except when fewer than two players can still bet.
 
