@@ -7,6 +7,18 @@ See [PRD.md](./PRD.md) for requirements and [PLAN.md](./PLAN.md) for the phased 
 multiway betting with side pots and short all-ins, server-authoritative rules, private cards, SQLite persistence,
 refresh/reconnect, and restart recovery into a host-resumed pause. Phase 1 (heads-up) was approved 2026-12-14.
 
+## Screenshots
+
+| Your turn (laptop) | Showdown and winner banner |
+| --- | --- |
+| ![A player's view on the turn: opponents' cards face-down, the player's own hole cards, and Check / All-in / Bet buttons](./docs/images/player-turn.png) | ![Showdown: revealed hands with hand names and a "Dev wins! +160 · Pair of Aces" banner over the board](./docs/images/winner.png) |
+
+| Observer page | Waiting room (host) | Phone |
+| --- | --- | --- |
+| ![Observer page: oval table with all 9 seats (three Empty), face-down cards, the turn highlighted, and the Table activity log listing each action and street](./docs/images/observer.png) | ![Host view before the game starts: seated players, Start game button, session totals, and the invite and observer links](./docs/images/lobby.png) | ![Phone layout during the flop, waiting for another player to act](./docs/images/player-phone.png) |
+
+Screenshots use play money and bot players; observers never see hole cards.
+
 ## Quick start
 
 Requires Node.js 22+.
