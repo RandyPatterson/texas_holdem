@@ -146,3 +146,56 @@ describe('completed-table cleanup', () => {
     expect(service.tableInfo('222222')).toMatchObject({ status: 'waiting' });
   });
 });
+
+describe('admin table deletion (service)', () => {
+  type Internals = { states: Map<string, unknown>; connections: Map<string, unknown>; observers: Map<string, unknown>; timers: Map<string, unknown> };
+  const internals = (s: TableService) => s as unknown as Internals;
+  const conn = () => ({ emit: () => {}, disconnect: () => {} });
+
+  it('rejects a connection that registers after the deletion, without recreating any state', () => {
+    const { service } = setup();
+    const { inviteId, credential } = service.createTable('Host', SETTINGS);
+    const tableId = service.tableIdFor(inviteId)!;
+    const playerId = service.authenticate(inviteId, credential)!.playerId;
+    expect(service.listOpenTables()[0]).toMatchObject({ inviteId, canDelete: true });
+
+    // A socket that connects after the dashboard listed the table makes the delete fail.
+    expect(service.connect(tableId, playerId, conn())).toBe(true);
+    expect(() => service.deleteOpenTable(inviteId)).toThrow(expect.objectContaining({ status: 409 }));
+    internals(service).connections.delete(tableId); // network loss, as if the socket were gone
+
+    service.deleteOpenTable(inviteId);
+    // Handshakes that began before the deletion now complete: they must be refused.
+    expect(service.connect(tableId, playerId, conn())).toBe(false);
+    expect(service.connectObserver(tableId, conn())).toBe('missing');
+    const { states, connections, observers } = internals(service);
+    expect([states.has(tableId), connections.has(tableId), observers.has(tableId)]).toEqual([false, false, false]);
+    expect(service.listOpenTables()).toEqual([]);
+  });
+
+  it('cancels the next-hand timer so it cannot act on or resurrect the deleted table', async () => {
+    const logs: string[] = [];
+    const { service, db } = setup({ nextHandDelayMs: 30, log: (m) => logs.push(m) });
+    const { inviteId, credential } = service.createTable('Host', SETTINGS);
+    const guest = service.joinTable(inviteId, 'Guest').credential;
+    const tableId = service.tableIdFor(inviteId)!;
+    const ids = [credential, guest].map((c) => service.authenticate(inviteId, c)!.playerId);
+    for (const id of ids) service.connect(tableId, id, conn());
+    let n = 0;
+    const send = (playerId: string, payload: CommandPayload) =>
+      service.handleCommand(tableId, playerId, { commandId: `timer-test-${n++}`, expectedVersion: service.viewFor(tableId, ids[0]).version, payload });
+    expect(send(ids[0], { kind: 'host', action: 'start' })).toMatchObject({ ok: true });
+    const actor = ids.find((id) => service.viewFor(tableId, id).legalActions)!;
+    expect(send(actor, { kind: 'player', action: { type: 'fold' } })).toMatchObject({ ok: true });
+    expect(internals(service).timers.has(tableId)).toBe(true); // the next deal is scheduled
+
+    internals(service).connections.delete(tableId);
+    service.deleteOpenTable(inviteId);
+    expect(internals(service).timers.has(tableId)).toBe(false);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(internals(service).states.has(tableId)).toBe(false);
+    expect(count(db, 'game_tables')).toBe(0);
+    expect(logs.filter((l) => /failed/i.test(l))).toEqual([]);
+    expect(logs).toContain(`Admin deleted table ${inviteId}`);
+  });
+});

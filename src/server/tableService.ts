@@ -29,7 +29,7 @@ import type {
   TableInfoResponse,
   TableSettings,
 } from '../shared/types';
-import { MAX_NAME_LENGTH } from '../shared/types';
+import { MAX_NAME_LENGTH, MAX_SEATS, type AdminTableSummary } from '../shared/types';
 import { hashCredential, newCredential, randomId, randomTableNumber } from './auth';
 import type { DB } from './db';
 
@@ -195,7 +195,13 @@ export class TableService {
         .all(cutoff) as { id: string }[]
     ).map((r) => r.id);
     if (!ids.length) return 0;
+    this.deleteTableRecords(ids);
+    for (const id of ids) this.forget(id);
+    return ids.length;
+  }
 
+  /** Delete tables and every dependent record in one transaction (throws and rolls back on failure). */
+  private deleteTableRecords(ids: string[]): void {
     // Children before parents so foreign keys are never violated.
     const statements = [
       'DELETE FROM hand_awards WHERE hand_id IN (SELECT id FROM hands WHERE table_id = ?)',
@@ -209,9 +215,68 @@ export class TableService {
     this.db.transaction(() => {
       for (const id of ids) for (const stmt of statements) stmt.run(id);
     })();
+  }
 
-    for (const id of ids) this.forget(id);
-    return ids.length;
+  // ---- Admin table management ------------------------------------------------
+
+  /** Open (waiting, running, paused) tables from the database, newest first, with live connection counts. */
+  listOpenTables(): AdminTableSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.id, t.invite_id AS inviteId, t.status, t.created_at AS createdAt,
+           (SELECT COUNT(*) FROM players p WHERE p.table_id = t.id) AS occupiedSeats
+         FROM game_tables t WHERE t.status IN ('waiting', 'running', 'paused')
+         ORDER BY t.created_at DESC, t.invite_id ASC`,
+      )
+      .all() as { id: string; inviteId: string; status: AdminTableSummary['status']; createdAt: string; occupiedSeats: number }[];
+    return rows.map(({ id, ...row }) => {
+      const connectedPlayers = this.connections.get(id)?.size ?? 0;
+      const connectedObservers = this.observers.get(id)?.size ?? 0;
+      return {
+        ...row,
+        maxSeats: MAX_SEATS,
+        connectedPlayers,
+        connectedObservers,
+        playerPath: `/t/${row.inviteId}`,
+        observerPath: `/observe/${row.inviteId}`,
+        canDelete: connectedPlayers === 0 && connectedObservers === 0,
+      };
+    });
+  }
+
+  /**
+   * Permanently delete an open table with no live connections, including any unfinished hand
+   * (nothing is settled). Eligibility is rechecked here, synchronously with the deletion, so no
+   * connection can register in between. Throws RequestError 404, 409 or 500.
+   */
+  deleteOpenTable(inviteId: string): void {
+    if (this.closing) throw new RequestError(500, 'The server is shutting down; connection state is unavailable.');
+    const row = this.db.prepare('SELECT id, status FROM game_tables WHERE invite_id = ?').get(inviteId) as
+      | { id: string; status: string }
+      | undefined;
+    if (!row) throw new RequestError(404, 'This table no longer exists.');
+    if (row.status === 'ended') throw new RequestError(409, 'This table has ended and is no longer open.');
+    const players = this.connections.get(row.id)?.size ?? 0;
+    const watchers = this.observers.get(row.id)?.size ?? 0;
+    if (players || watchers) {
+      throw new RequestError(
+        409,
+        `Table ${inviteId} has ${players} connected player(s) and ${watchers} observer(s); it can only be deleted when nobody is connected.`,
+      );
+    }
+    try {
+      this.deleteTableRecords([row.id]);
+    } catch (err) {
+      this.log(`Admin delete of table ${inviteId} failed: ${(err as Error).message}`);
+      throw new RequestError(500, 'The table could not be deleted. Nothing was changed.');
+    }
+    this.forget(row.id);
+    this.log(`Admin deleted table ${inviteId}`);
+  }
+
+  /** Whether the table still exists (cached or saved); used before registering a connection. */
+  private tableExists(tableId: string): boolean {
+    return this.states.has(tableId) || !!this.db.prepare('SELECT 1 FROM game_tables WHERE id = ?').get(tableId);
   }
 
   /** Drop cached state, timers and live connections for a table that no longer exists. */
@@ -363,7 +428,12 @@ export class TableService {
 
   // ---- Live connections ----------------------------------------------------
 
-  connect(tableId: string, playerId: string, conn: Connection): void {
+  /**
+   * Register a player's socket. Returns false, registering nothing, when the table was deleted
+   * after the socket's handshake looked it up.
+   */
+  connect(tableId: string, playerId: string, conn: Connection): boolean {
+    if (!this.tableExists(tableId)) return false;
     let conns = this.connections.get(tableId);
     if (!conns) this.connections.set(tableId, (conns = new Map()));
     const previous = conns.get(playerId);
@@ -384,6 +454,7 @@ export class TableService {
     } else {
       this.broadcast(tableId);
     }
+    return true;
   }
 
   disconnect(tableId: string, playerId: string, conn: Connection): void {
@@ -423,14 +494,15 @@ export class TableService {
     return projectPlayerView(this.load(tableId), null, (id) => this.isConnected(tableId, id));
   }
 
-  /** Returns false when the table already has the maximum number of observers. */
-  connectObserver(tableId: string, conn: Connection): boolean {
+  /** 'missing' (nothing registered) when the table was deleted after the socket's handshake looked it up. */
+  connectObserver(tableId: string, conn: Connection): 'ok' | 'full' | 'missing' {
+    if (!this.tableExists(tableId)) return 'missing';
     let set = this.observers.get(tableId);
+    if (set && set.size >= MAX_OBSERVERS_PER_TABLE) return 'full';
     if (!set) this.observers.set(tableId, (set = new Set()));
-    if (set.size >= MAX_OBSERVERS_PER_TABLE) return false;
     set.add(conn);
     conn.emit('state', this.observerView(tableId));
-    return true;
+    return 'ok';
   }
 
   disconnectObserver(tableId: string, conn: Connection): void {
@@ -524,6 +596,8 @@ export class TableService {
     commandType: string,
     transition: (state: TableState) => TableState,
   ): void {
+    // A timer or reconnect racing a deletion must not act on (or log errors for) a removed table.
+    if (!this.tableExists(tableId)) return;
     const exists = this.db
       .prepare("SELECT 1 FROM commands WHERE table_id = ? AND actor_id = 'system' AND command_id = ?")
       .get(tableId, commandId);

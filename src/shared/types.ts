@@ -183,6 +183,25 @@ export interface AdminSession {
   expiresAt?: string;
 }
 
+/** One open table on the admin dashboard: metadata only, never credentials, cards or engine state. */
+export interface AdminTableSummary {
+  inviteId: string;
+  status: 'waiting' | 'running' | 'paused';
+  createdAt: string;
+  occupiedSeats: number;
+  maxSeats: number;
+  connectedPlayers: number;
+  connectedObservers: number;
+  playerPath: string;
+  observerPath: string;
+  /** Advisory only: the delete operation always rechecks. */
+  canDelete: boolean;
+}
+
+export interface AdminTablesResponse {
+  tables: AdminTableSummary[];
+}
+
 export interface TableInfoResponse {
   status: TableStatus;
   settings: TableSettings;

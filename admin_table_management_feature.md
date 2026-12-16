@@ -1,6 +1,6 @@
 # Admin Table Management Feature Specification
 
-Status: Proposed 2026-12-16.
+Status: Proposed 2026-12-16. Implemented 2026-12-16.
 
 Depends on the single-admin authentication described in
 [authentication_feature.md](./authentication_feature.md).
@@ -42,8 +42,7 @@ Display each table with:
 - Observer link and a copy action.
 - A delete action with its availability explained.
 
-Order newest tables first, with a stable identifier tie-breaker. Show an explicit
-empty state when no open tables exist.
+Order newest tables first, with a stable identifier tie-breaker. Show an explicit empty state when no open tables exist.
 
 Fetch the list on dashboard entry, provide a Refresh button, and refresh every
 10 seconds while the dashboard is visible. Stop refreshing when the dashboard

@@ -8,6 +8,7 @@ import { ADMIN_COOKIE, ADMIN_SESSION_MS, AdminSessions, isInviteId, seatCookieNa
 import { requireAdminCredentials, type ServerConfig } from './config';
 import { openDatabase, type DB } from './db';
 import { RequestError, TableService } from './tableService';
+import type { AdminTablesResponse } from '../shared/types';
 
 export interface AppServer {
   httpServer: http.Server;
@@ -180,6 +181,26 @@ export function createAppServer(options: Options): AppServer {
     res.json({ authenticated: false });
   });
 
+  // ---- Admin table management (admin session required, checked before any lookup) ----
+
+  api.use('/admin', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!admins.validate(adminToken(req))) {
+      return void res.status(401).json({ error: 'Admin login required. Your session may have expired; please log in again.' });
+    }
+    next();
+  });
+
+  api.get('/admin/tables', (_req, res) => {
+    const body: AdminTablesResponse = { tables: service.listOpenTables() };
+    res.json(body);
+  });
+
+  api.delete('/admin/tables/:invite', (req, res) => {
+    service.deleteOpenTable(inviteParam(req));
+    res.status(204).end();
+  });
+
   api.post('/tables', (req, res) => {
     // Checked before anything is validated or written, so a rejected request leaves no table or seat behind.
     if (!admins.validate(adminToken(req))) {
@@ -205,6 +226,7 @@ export function createAppServer(options: Options): AppServer {
 
   api.get('/tables/:invite/results', (req, res) => {
     const invite = inviteParam(req);
+    if (!service.tableIdFor(invite)) throw new RequestError(404, 'Table not found');
     const credential = credentialFor(req, invite);
     const seated = credential ? service.authenticate(invite, credential) : null;
     // An invite link alone does not grant access to results.
@@ -248,7 +270,7 @@ export function createAppServer(options: Options): AppServer {
     }
     const credential = parseCookie(socket.request.headers.cookie ?? '')[seatCookieName(invite)];
     const seated = credential ? service.authenticate(invite, credential) : null;
-    if (!seated) return next(new Error('not-seated'));
+    if (!seated) return next(new Error(service.tableIdFor(invite) ? 'not-seated' : 'invalid-table'));
     socket.data.tableId = seated.tableId;
     socket.data.playerId = seated.playerId;
     next();
@@ -263,8 +285,10 @@ export function createAppServer(options: Options): AppServer {
     if (socket.data.observer) {
       const tableId = socket.data.tableId as string;
       try {
-        if (!service.connectObserver(tableId, conn)) {
-          socket.emit('observer-full');
+        const joined = service.connectObserver(tableId, conn);
+        if (joined !== 'ok') {
+          // 'missing': the table was deleted after the handshake; the client's reconnect then gets invalid-table.
+          if (joined === 'full') socket.emit('observer-full');
           socket.disconnect(true);
           return;
         }
@@ -285,7 +309,10 @@ export function createAppServer(options: Options): AppServer {
 
     const { tableId, playerId } = socket.data as { tableId: string; playerId: string };
     const commandLimit = rateLimiter(options.commandsPer5s ?? 20, 5_000);
-    service.connect(tableId, playerId, conn);
+    if (!service.connect(tableId, playerId, conn)) {
+      socket.disconnect(true);
+      return;
+    }
 
     socket.on('command', (raw: unknown, ack?: unknown) => {
       if (typeof ack !== 'function') return;

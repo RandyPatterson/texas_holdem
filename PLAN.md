@@ -147,6 +147,7 @@ Changes beyond the plan's steps:
 - Bug fix (reported during review): after a disconnect pause, play now resumes automatically once every participant is back instead of waiting for the host, and busted players no longer pause or block the table. A pause after a server restart still requires the host to resume.
 - Table numbers and cleanup (see [Plan-readable-table-names.md](./Plan-readable-table-names.md)): new tables use random six-digit numbers in their links (collision-retried, bounded, legacy links still accepted), and ended tables are purged with all their records 24 hours after ending, at startup and hourly.
 - Admin authentication (see [authentication_feature.md](./authentication_feature.md), a milestone before phase 3): only the single admin configured through `ADMIN_USERNAME`/`ADMIN_PASSWORD` can create tables, using a 12-hour in-memory session; joining, observing, playing and host controls still need no login.
+- Admin table management (see [admin_table_management_feature.md](./admin_table_management_feature.md)): an admin-only "Open tables" dashboard lists waiting, running and paused tables with live player/observer connection counts, copyable links and a view-as-observer action, and permanently deletes a table only when nobody is connected (rechecked server-side at deletion).
 
 Conventions decided 2026-12-14: simple moving button with no dead button; the price to play is always the full big blind, with a short big blind all-in for what they have (the excess forms a side pot), except when fewer than two players can still bet.
 

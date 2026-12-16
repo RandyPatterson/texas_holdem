@@ -56,6 +56,35 @@ controls a table through the host seat they got when creating it. None of those 
   removes host controls. Logging in grants no access to other seats, private cards, host controls,
   or results.
 
+## Admin dashboard: open tables
+
+Below the create-table form, the signed-in admin sees **Open tables**: every waiting, running and
+paused table saved on the server (including ones restored after a restart; ended tables are not
+shown). It is never public: listing and deleting need an admin session (`401` otherwise).
+
+- Each table shows its number (or legacy invite id), status, creation time, occupied seats, and how
+  many players and observers are **connected right now**, plus its invite and observer links with
+  Copy buttons. Newest tables come first.
+- The list loads on entry, on **Refresh**, and every 10 seconds while the page is visible, showing
+  the last update time. If a refresh fails, the counts may be stale, so deleting is disabled until a
+  refresh succeeds.
+- Clicking a table number or **View table** opens the normal anonymous observer page, never the
+  player page, even if this browser also holds that table's host seat. A **Back to admin dashboard**
+  link returns you.
+- **Delete** permanently removes a table and everything about it (players, an unfinished game, hand
+  history, saved results); its links stop working and its number may later be reused. It's allowed
+  only when **nobody is connected**: no player (including the host or busted players) and no observer.
+  Your own observer page counts too, including one left open in another tab, so leave it before
+  deleting. Occupied seats with nobody connected don't block deletion. The server rechecks at the
+  moment of deletion, so someone connecting after the list loaded makes it fail with a refreshed list.
+
+> [!NOTE]
+> "Connected" means a live table connection, not a seated player. A player whose network drops
+> can keep counting as connected for about a minute, until the connection times out, and blocks
+> deletion until then. After a server restart, counts start at zero even for tables that still have
+> seated players or an unfinished hand, so zero connections doesn't mean a table is unused.
+> This assumes a single app instance, as deployed.
+
 ## Layout
 
 | Path | Responsibility |
@@ -82,189 +111,6 @@ controls a table through the host seat they got when creating it. None of those 
 | `ALLOWED_ORIGINS` | `http://localhost:5173` in dev | Extra origins besides same-origin. |
 | `TRUST_PROXY` | `false` | Set `true` behind a TLS-terminating reverse proxy so rate limits see client IPs. |
 | `NEXT_HAND_DELAY_MS` | `5000` | Pause after a hand so players can read the result. |
-
-## Deploying the preview
-
-Run one instance behind HTTPS (a reverse proxy such as Caddy or nginx terminating TLS and forwarding
-WebSockets). The container image is provider-neutral:
-
-```sh
-docker build -t holdem-preview .
-# admin.env holds ADMIN_USERNAME=... and ADMIN_PASSWORD=... (keep it out of git; chmod 600)
-docker run -d --name holdem -p 3000:3000 -e TRUST_PROXY=true --env-file admin.env -v holdem-data:/data holdem-preview
-```
-
-The image contains no credentials; supply them at run time (an env file or your platform's secret
-store). With Docker Compose, use `env_file: admin.env` rather than writing the values in the compose file.
-The database lives on the `/data` volume. Never run two instances against the same database.
-
-### Local Azure hosting scripts (not committed)
-
-`azure-host.ps1`, `infra/azure-host.bicep`, and `infra/install-host.sh` provision the
-budget single-VM host and install the app behind HTTPS.
-These are local-only files: Git ignores all PowerShell scripts and these deployment files,
-and Docker excludes them from its build context. A fresh clone will not include them.
-
-Requires PowerShell 7+, Azure CLI (with Bicep support), `az login`, Docker Desktop
-running Linux containers, OpenSSH `ssh`/`scp`, an existing SSH key pair, and permission
-to deploy into the chosen subscription. If needed, run
-`az bicep install` and generate a key with `ssh-keygen -t ed25519`. Keep the private key local.
-
-```powershell
-$subscription = '<subscription GUID>'
-.\azure-host.ps1 deploy -SubscriptionId $subscription -SshSourceCidr '<your public IPv4>/32'
-.\azure-host.ps1 stop -SubscriptionId $subscription
-.\azure-host.ps1 start -SubscriptionId $subscription
-.\azure-host.ps1 delete -SubscriptionId $subscription  # prompts; permanently deletes data too
-```
-
-Running `.\azure-host.ps1 deploy` without a saved or supplied subscription ID fails; without a CIDR it prompts for one.
-Enter your current **public IPv4 address followed by `/32`** for the CIDR, not your
-computer's local/LAN address or the Azure VM's address. Supplying `-SshSourceCidr`
-skips that prompt; use explicit parameters for unattended execution. Blank or invalid
-CIDRs and unrestricted `0.0.0.0/0` are rejected before contacting Azure.
-
-Defaults: resource group `private-holdem-rg`, VM `private-holdem`, location `eastus`,
-SSH user `azureuser`, and public key `$HOME\.ssh\id_ed25519.pub`. Override with
-`-ResourceGroup`, `-VmName`, `-Location`, `-AdminUsername`, `-SshPublicKeyPath`, and
-`-SshPrivateKeyPath` (default `$HOME\.ssh\id_ed25519`). The private key never leaves
-your machine. SSH is non-interactive; load passphrase-protected keys into `ssh-agent`.
-Use the same settings on subsequent deploys; start/stop/delete only need the subscription,
-resource group, and VM name. All commands support `-WhatIf`.
-
-**Saved settings:** to avoid retyping these, put them in `azure-host.parameters.psd1` next to the
-script; it is git-ignored because it holds your subscription ID and IP. The script loads it
-automatically, so `.\azure-host.ps1 deploy`, `stop`, `start` and `delete` need no other arguments.
-Command-line values override the file (for example `-SshSourceCidr` after your IP changes), and
-`-ParametersFile <path>` selects a different file. Allowed keys: `SubscriptionId`, `ResourceGroup`,
-`VmName`, `Location`, `AdminUsername`, `SshPublicKeyPath`, `SshPrivateKeyPath`, `SshSourceCidr`, `DomainName`,
-`AppAdminUsername`.
-
-**App admin credentials:** the app's admin login is stored on the VM in
-`/etc/private-holdem/admin.env` (root-only, mode 600) and passed to the container with `--env-file`;
-it is never in the image, the parameters file, or command-line arguments. The first deploy (or any
-deploy where that file is missing) prompts for the username (unless `-AppAdminUsername` or
-`AppAdminUsername` is saved) and for the password twice, hidden, then sends them over SSH stdin.
-Later deploys reuse them without prompting. To change them, run
-`.\azure-host.ps1 deploy -SetAdminCredentials`. The installer refuses to replace the app if the file
-is missing, so a deploy can never start an unauthenticated server.
-(`AdminUsername` is the VM's SSH user, unrelated to the app admin.)
-
-```powershell
-@{
-    SubscriptionId = '<subscription GUID>'
-    SshSourceCidr  = '<your public IPv4>/32'
-    DomainName     = 'poker.azureinsiders.com'   # optional
-}
-```
-
-Deploy is re-entrant: an incremental ARM deployment reconciles named resources without
-recreating the VM or formatting its existing disk. Rerun after an interrupted deployment.
-It refuses to adopt a resource group without this script's ownership tag, starts the VM,
-and prints its public IP, Azure DNS hostname, and verified HTTPS app URL.
-Repeated start/stop calls are safe.
-Changing an existing VM's location, username, or SSH key is not a supported migration.
-There is no automatic switch to a more expensive SKU if B1s is unavailable.
-
-Resources: one Ubuntu 22.04 `Standard_B1s` VM (1 vCPU / 1 GiB), a 32 GiB Standard SSD
-OS disk, a Standard static public IPv4/DNS name, and a VNet/NIC/firewall. Only TCP 80/443
-are public; SSH is limited to the supplied IPv4 CIDR. App ports 3000/3001 are not exposed.
-There is no load balancer, paid container registry, Bastion, NAT gateway, or managed database.
-
-Deploy builds the current working tree using the existing Dockerfile for `linux/amd64`
-and downloads the official `caddy:2` image locally. It copies both images over SSH: no
-registry account or uploading your code to a registry is required. Builds finish before
-Azure resources are created/updated. Allow local disk space for the image archive.
-
-On the VM, deploy installs Ubuntu's Docker package if missing, enables its service,
-loads the images, and starts `holdem` and `holdem-proxy` with automatic restart policies
-and bounded Docker logs. Caddy obtains and automatically renews a free Let's Encrypt
-certificate for the selected hostname and proxies HTTPS/WebSockets to the app on a private Docker network.
-`TRUST_PROXY=true` is set; only the proxy publishes host ports. The client must be able
-to reach SSH from `-SshSourceCidr` and HTTPS on 443; the VM needs outbound package/ACME access.
-SSH accepts new host keys on first connection but refuses changed keys; verify the VM
-identity before removing a stale known-host entry after deleting/recreating the host.
-
-#### Custom domain: poker.azureinsiders.com
-
-If Namecheap hosts DNS for `azureinsiders.com`, open **Domain List > Manage > Advanced DNS**
-and add an **A Record** with host **poker**, value **the VM's static public IPv4**, and
-TTL **Automatic**. Remove conflicting records for `poker`; do not add an AAAA record unless
-IPv6 is configured on the VM. If DNS is hosted elsewhere, create the record there instead.
-No Namecheap API credentials, DNS plugin, or paid certificate are needed.
-
-After DNS points to the VM, deploy with the hostname (no scheme or trailing slash):
-
-```powershell
-Resolve-DnsName poker.azureinsiders.com -Type A
-.\azure-host.ps1 deploy -SubscriptionId $subscription -SshSourceCidr '<your public IPv4>/32' -DomainName poker.azureinsiders.com
-```
-
-Supply `-DomainName poker.azureinsiders.com` on **every deploy** to retain this configuration.
-Without it, deploy uses the Azure DNS hostname as before. SSH always uses the Azure hostname;
-HTTPS readiness checks use the custom domain. The VM's public IP is printed during deployment.
-On a new host, set the DNS record when that IP is available; if issuance times out waiting for
-DNS, fix the record, wait for propagation, and rerun the same deployment.
-
-Caddy is configured explicitly for Let's Encrypt production ACME, with certificates retained
-in `holdem-caddy-data` across redeploys. Ports 80/443 must remain publicly reachable and the VM
-needs outbound HTTPS. If restrictive CAA records exist, allow `letsencrypt.org`. Keep the VM
-running for certificate issuance/renewal; after a long deallocation, allow time for renewal.
-Visit `https://poker.azureinsiders.com/`; for failures run `sudo docker logs --tail 100 holdem-proxy`
-on the VM. This configures a single hostname, not a wildcard certificate.
-
-SQLite stays in the `holdem-data` Docker volume on the persistent OS disk. Deploy never
-deletes that volume; before replacing a running app it creates an integrity-checked
-online backup under `/data/backups/`. Certificate volumes are also retained.
-Redeploys interrupt active games; finish games first. Failed deployments are surfaced,
-not silently rolled back; rerun deploy after fixing the reported error. Temporary image
-archives are cleaned up. Old Docker images are not automatically pruned; monitor disk
-usage and remove unused images when appropriate.
-
-Deploy only succeeds after the app responds over HTTPS with the frontend HTML; it waits
-for SSH, app startup, and certificate issuance, with bounded retries. Start verifies
-the VM power state only; existing containers restart automatically unless manually stopped.
-
-Stop waits for **deallocation**, stopping compute billing while retaining the disk,
-database, and static IP. Disk and IP charges continue (roughly $6/month combined in East US;
-about $14/month total when always running, before extras). Start resumes compute billing.
-Stop games before stopping the VM; interrupted games require host resume after restart.
-Off-host backups remain necessary; deleting the resource group deletes its disks.
-
-Delete refuses resource groups without this script's ownership tag, asks for explicit
-confirmation, waits for deletion, and verifies the group is gone. It removes **every
-resource in the group**, including the database and on-VM backups, not only the named VM.
-Do not add unrelated resources to this dedicated group. Repeating delete on an absent
-group is safe. For unattended deletion only, `-Force` skips the irreversible-data-loss
-prompt; it does not bypass ownership checks or `-WhatIf`. No resources are deleted merely
-by editing or testing these scripts.
-
-Local validation (the PowerShell tests mock Azure CLI and make no Azure changes):
-
-```powershell
-az bicep build --file .\infra\azure-host.bicep --stdout > $null
-pwsh -NoProfile -File .\tests\azure-host.Tests.ps1
-docker build --platform linux/amd64 -t holdem-host-validation:local .
-docker run --rm --user 0 --entrypoint bash --mount "type=bind,source=$($PWD.Path),target=/validation,readonly" holdem-host-validation:local -c "sed 's/\r$//' /validation/tests/azure-host-installer.Tests.sh | bash"
-```
-
-The Linux installer test runs only in the disposable container and mocks Docker/system
-commands; do not run the root installer directly on your workstation.
-
-### Backup and restore
-
-```sh
-npm run backup                     # online, WAL-aware backup to <db dir>/backups/, then integrity-checked
-npm run backup -- path/to/file.sqlite
-npm run restore -- path/to/file.sqlite   # server must be stopped; previous DB is kept as *.before-restore-*
-```
-
-In the container: `docker exec holdem node_modules/.bin/tsx scripts/backup.ts /data/backups/manual.sqlite`.
-Do not copy only the `.sqlite` file of a running server: committed data may still be in the `-wal` file.
-Backup retention is not yet defined; copy backups off the host.
-
-**Durability:** WAL mode with `synchronous=FULL`, so every acknowledged action has been fsynced and
-survives a process crash or power loss on a filesystem that honors fsync.
 
 ## Phase 1 behavior and decisions
 

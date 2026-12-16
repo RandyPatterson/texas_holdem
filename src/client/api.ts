@@ -1,4 +1,4 @@
-import type { AdminSession, ResultsResponse, TableInfoResponse, TableSettings } from '../shared/types';
+import type { AdminSession, AdminTablesResponse, ResultsResponse, TableInfoResponse, TableSettings } from '../shared/types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -27,6 +27,10 @@ export const api = {
   login: (username: string, password: string) =>
     request<AdminSession>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request<AdminSession>('/api/auth/logout', { method: 'POST', body: '{}' }),
+  adminTables: () => request<AdminTablesResponse>('/api/admin/tables'),
+  /** Resolves on 204 No Content (request() tolerates an empty body). */
+  deleteTable: (invite: string) =>
+    request<unknown>(`/api/admin/tables/${encodeURIComponent(invite)}`, { method: 'DELETE', body: '{}' }).then(() => undefined),
   createTable: (hostName: string, settings: TableSettings) =>
     request<{ inviteId: string }>('/api/tables', { method: 'POST', body: JSON.stringify({ hostName, ...settings }) }),
   tableInfo: (invite: string) => request<TableInfoResponse>(`/api/tables/${encodeURIComponent(invite)}`),

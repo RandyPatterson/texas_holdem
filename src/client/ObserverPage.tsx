@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { Card, HandSummary, PlayerView, PublicActionRecord, SeatView, Street } from '../shared/types';
+import { api } from './api';
+import { navigate } from './navigation';
 import { PlayingCard } from './PlayingCard';
 import { audioReady, soundEnabled, unlockAudio } from './sound';
 import { CenterBoard, dealOrder, Seat } from './TableView';
@@ -290,14 +292,46 @@ export function ObserverPage({ invite }: { invite: string }) {
   const winBanner = useWinBanner(liveView);
   const hands = useHandLogs(liveView);
   const [soundReady, setSoundReady] = useState(audioReady);
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .session()
+      .then((s) => !cancelled && setIsAdmin(s.authenticated))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // Leaving the page closes the observer socket, so the table can then be deleted from the dashboard.
+  const back = isAdmin ? (
+    <a
+      href="/"
+      className="back-link"
+      onClick={(e) => {
+        e.preventDefault();
+        navigate('/');
+      }}
+    >
+      ← Back to admin dashboard
+    </a>
+  ) : null;
 
-  if (connection === 'rejected') return <p className="panel error">This table link is not valid.</p>;
+  if (connection === 'rejected') {
+    return (
+      <>
+        {back}
+        <p className="panel error">This table link is not valid.</p>
+      </>
+    );
+  }
   if (connection === 'full') return <p className="panel">Too many people are watching this table right now. Try again later.</p>;
   if (!view) return <p className="panel">Connecting…</p>;
 
   const players = view.seats.filter(Boolean).length;
   return (
     <div className="game observer">
+      {back}
       <p className="observer-tag" role="note">
         <span aria-hidden="true">👁</span> Observing · {players} of {view.seats.length} seats taken · Blinds{' '}
         {view.settings.smallBlind}/{view.settings.bigBlind} · Cards stay face-down

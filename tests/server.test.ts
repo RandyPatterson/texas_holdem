@@ -7,7 +7,7 @@ import { createAppServer, type AppServer } from '../src/server/app';
 import { backupDatabase, restoreDatabase } from '../src/server/backup';
 import { openDatabase } from '../src/server/db';
 import { TableService } from '../src/server/tableService';
-import type { CommandPayload, CommandResult, PlayerView, ResultsResponse } from '../src/shared/types';
+import type { AdminTableSummary, AdminTablesResponse, CommandPayload, CommandResult, PlayerView, ResultsResponse } from '../src/shared/types';
 
 let dir: string;
 let dbPath: string;
@@ -821,5 +821,189 @@ describe('admin authentication', () => {
     ]) {
       expect(() => createAppServer({ ...base, ...creds })).toThrow(/Missing required admin configuration/);
     }
+  });
+});
+
+describe('admin table management', () => {
+  const list = (base: string, cookie?: string) => fetch(`${base}/api/admin/tables`, { headers: cookie ? { cookie } : {} });
+  const tables = async (base: string, admin: string) => ((await (await list(base, admin)).json()) as AdminTablesResponse).tables;
+  const remove = (base: string, invite: string, cookie?: string) =>
+    fetch(`${base}/api/admin/tables/${invite}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+      body: '{}',
+    });
+  const rowsFor = (server: AppServer, invite: string) => {
+    const id = (server.db.prepare('SELECT id FROM game_tables WHERE invite_id = ?').get(invite) as { id: string } | undefined)?.id;
+    if (!id) return 0;
+    return ['players', 'buy_ins', 'commands', 'hands'].reduce(
+      (n, t) => n + (server.db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE table_id = ?`).get(id) as { n: number }).n,
+      1,
+    );
+  };
+  async function until(check: () => Promise<boolean>) {
+    for (let i = 0; i < 100; i++) {
+      if (await check()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('Condition not reached');
+  }
+  const row = async (base: string, admin: string, invite: string) => (await tables(base, admin)).find((t) => t.inviteId === invite);
+  function observe(base: string, invite: string, cookie?: string): Promise<Socket> {
+    const socket = io(base, { auth: { invite, observer: true }, transports: ['websocket'], reconnection: false, extraHeaders: cookie ? { cookie } : {} });
+    sockets.push(socket);
+    return new Promise((resolve, reject) => {
+      socket.once('state', () => resolve(socket));
+      socket.once('connect_error', reject);
+    });
+  }
+
+  it('requires an admin session to list or delete, and never caches', async () => {
+    const { base, server } = await start(dbPath, { adminSessionMs: 300 });
+    const { inviteId } = await setupTable(base);
+    const loggedOut = await adminLogin(base);
+    await post(base, '/api/auth/logout', {}, loggedOut);
+    const expiring = await adminLogin(base);
+    await new Promise((r) => setTimeout(r, 350));
+    for (const cookie of [undefined, 'th_admin=forged', loggedOut, expiring]) {
+      const res = await list(base, cookie);
+      expect(res.status).toBe(401);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect((await remove(base, inviteId, cookie)).status).toBe(401);
+    }
+    expect(rowsFor(server, inviteId)).toBeGreaterThan(1);
+    const fresh = await adminLogin(base);
+    expect((await list(base, fresh)).headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('lists waiting, running and paused tables newest first, including after a restart, but never ended ones', async () => {
+    const { base, server } = await start();
+    const running = await setupTable(base);
+    const legacy = await setupTable(base);
+    const ended = await setupTable(base);
+    const legacyId = 'LegacyInvite_0123456789';
+    server.db.prepare('UPDATE game_tables SET invite_id = ?, created_at = ? WHERE invite_id = ?').run(legacyId, '2026-01-01T00:00:00.000Z', legacy.inviteId);
+    server.db.prepare("UPDATE game_tables SET created_at = ? WHERE invite_id = ?").run('2026-02-01T00:00:00.000Z', running.inviteId);
+    server.db.prepare("UPDATE game_tables SET status = 'ended', ended_at = ? WHERE invite_id = ?").run('2026-02-02T00:00:00.000Z', ended.inviteId);
+    const h = await connect(base, running.inviteId, running.hostCookie);
+    await connect(base, running.inviteId, running.guestCookie);
+    expect(await h.send(host('start'))).toMatchObject({ ok: true });
+    await observe(base, running.inviteId);
+
+    const admin = await adminLogin(base);
+    const listed = await tables(base, admin);
+    expect(listed.map((t) => [t.inviteId, t.status])).toEqual([
+      [running.inviteId, 'running'],
+      [legacyId, 'waiting'],
+    ]);
+    expect(listed[0]).toEqual<AdminTableSummary>({
+      inviteId: running.inviteId,
+      status: 'running',
+      createdAt: '2026-02-01T00:00:00.000Z',
+      occupiedSeats: 2,
+      maxSeats: 9,
+      connectedPlayers: 2,
+      connectedObservers: 1,
+      playerPath: `/t/${running.inviteId}`,
+      observerPath: `/observe/${running.inviteId}`,
+      canDelete: false,
+    });
+    expect(listed[1]).toMatchObject({ playerPath: `/t/${legacyId}`, observerPath: `/observe/${legacyId}`, canDelete: true });
+    const json = JSON.stringify(listed);
+    for (const secret of [running.hostCookie, running.guestCookie, admin].map((c) => c.split('=')[1])) expect(json).not.toContain(secret);
+    expect(json).not.toMatch(/holeCards|deck|state_json|credential/);
+
+    // After a restart the running table comes back paused, and nobody is connected yet.
+    for (const s of sockets.splice(0)) s.disconnect();
+    await stop(server);
+    const restarted = await start(dbPath);
+    const afterRestart = await tables(restarted.base, await adminLogin(restarted.base));
+    expect(afterRestart.map((t) => [t.inviteId, t.status, t.connectedPlayers, t.connectedObservers, t.canDelete])).toEqual([
+      [running.inviteId, 'paused', 0, 0, true],
+      [legacyId, 'waiting', 0, 0, true],
+    ]);
+  });
+
+  it('refuses deletion while a player, an observer or the admin observing is connected, then deletes everything', async () => {
+    const { base, server } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    const admin = await adminLogin(base);
+
+    const h = await connect(base, inviteId, hostCookie);
+    expect((await row(base, admin, inviteId))!.canDelete).toBe(false);
+    const blocked = await remove(base, inviteId, admin);
+    expect(blocked.status).toBe(409);
+    expect(((await blocked.json()) as { error: string }).error).toMatch(/1 connected player\(s\) and 0 observer\(s\)/);
+    h.socket.disconnect();
+    await until(async () => (await row(base, admin, inviteId))!.connectedPlayers === 0);
+
+    const watcher = await observe(base, inviteId);
+    expect((await remove(base, inviteId, admin)).status).toBe(409);
+    watcher.disconnect();
+    await until(async () => (await row(base, admin, inviteId))!.canDelete);
+
+    // The admin's browser also holds the host cookie, but the observer view stays anonymous and still blocks deletion.
+    const adminView: PlayerView[] = [];
+    const adminWatching = await observe(base, inviteId, `${admin}; ${hostCookie}`);
+    adminWatching.on('state', (v: PlayerView) => adminView.push(v));
+    adminWatching.emit('sync', (v: PlayerView) => adminView.push(v));
+    await until(async () => adminView.length > 0);
+    expect(adminView[0]).toMatchObject({ youSeat: -1, youAreHost: false, legalActions: null });
+    expect(await row(base, admin, inviteId)).toMatchObject({ connectedPlayers: 0, connectedObservers: 1, canDelete: false });
+    expect((await remove(base, inviteId, admin)).status).toBe(409);
+    adminWatching.disconnect();
+    await until(async () => (await row(base, admin, inviteId))!.canDelete);
+
+    // Occupied seats with nobody connected do not block deletion.
+    const done = await remove(base, inviteId, admin);
+    expect(done.status).toBe(204);
+    expect(await done.text()).toBe('');
+    expect(rowsFor(server, inviteId)).toBe(0);
+    expect(await row(base, admin, inviteId)).toBeUndefined();
+    expect(server.db.pragma('foreign_key_check')).toEqual([]);
+
+    // Stale links and reconnects fail with the missing-table behavior.
+    expect((await fetch(`${base}/api/tables/${inviteId}`)).status).toBe(404);
+    expect((await post(base, `/api/tables/${inviteId}/join`, { name: 'Late' })).status).toBe(404);
+    expect((await fetch(`${base}/api/tables/${inviteId}/results`, { headers: { cookie: guestCookie } })).status).toBe(404);
+    await expect(connect(base, inviteId, hostCookie)).rejects.toThrow(/invalid-table/);
+    await expect(observe(base, inviteId)).rejects.toThrow(/invalid-table/);
+    expect((await remove(base, inviteId, admin)).status).toBe(404);
+  });
+
+  it('deletes a paused table with an unfinished hand, but refuses ended tables', async () => {
+    const { base, server } = await start();
+    const paused = await setupTable(base);
+    const h = await connect(base, paused.inviteId, paused.hostCookie);
+    const g = await connect(base, paused.inviteId, paused.guestCookie);
+    await h.send(host('start'));
+    await h.waitFor((v) => !!v.hand);
+    h.socket.disconnect();
+    g.socket.disconnect();
+    const admin = await adminLogin(base);
+    await until(async () => (await row(base, admin, paused.inviteId))?.status === 'paused' && (await row(base, admin, paused.inviteId))!.canDelete);
+    expect((await remove(base, paused.inviteId, admin)).status).toBe(204);
+    expect(rowsFor(server, paused.inviteId)).toBe(0);
+
+    const ended = await setupTable(base);
+    server.db.prepare("UPDATE game_tables SET status = 'ended', ended_at = ? WHERE invite_id = ?").run(new Date().toISOString(), ended.inviteId);
+    const res = await remove(base, ended.inviteId, admin);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/no longer open/);
+  });
+
+  it('keeps the table and all its records when the database delete fails', async () => {
+    const { base, server } = await start();
+    const { inviteId, hostCookie } = await setupTable(base);
+    const before = rowsFor(server, inviteId);
+    server.db.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON players BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;");
+    const admin = await adminLogin(base);
+    const res = await remove(base, inviteId, admin);
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { error: string }).error).toMatch(/could not be deleted/);
+    expect(rowsFor(server, inviteId)).toBe(before);
+    expect(await row(base, admin, inviteId)).toBeDefined();
+    const h = await connect(base, inviteId, hostCookie);
+    expect(h.latest().status).toBe('waiting');
   });
 });

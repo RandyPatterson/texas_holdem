@@ -14,10 +14,8 @@ import { HandSummaryView, ResultsPanel } from './Results';
 import { TableView } from './TableView';
 import { useTable } from './useTable';
 
-function navigate(path: string) {
-  window.history.pushState(null, '', path);
-  window.dispatchEvent(new PopStateEvent('popstate'));
-}
+import { navigate } from './navigation';
+import { OpenTablesDashboard } from './AdminDashboard';
 
 function usePath(): string {
   const [path, setPath] = useState(window.location.pathname);
@@ -238,6 +236,7 @@ function HomePage() {
     <>
       <AdminBar onLoggedOut={() => setState({ kind: 'signedOut', notice: 'You are logged out.' })} />
       <CreateTablePage onSessionExpired={() => setState({ kind: 'signedOut', notice: EXPIRED_NOTICE })} />
+      <OpenTablesDashboard onSessionExpired={() => setState({ kind: 'signedOut', notice: EXPIRED_NOTICE })} />
     </>
   );
 }
