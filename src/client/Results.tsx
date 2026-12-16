@@ -87,7 +87,7 @@ export function SessionTotals({ results }: { results: ResultsResponse }) {
             <tr key={t.playerId} className={t.left ? 'left-player' : undefined}>
               <td>
                 {t.name}
-                {t.left && <span className="muted"> (left)</span>}
+                {t.left && <span className="muted"> ({t.removed ? 'removed' : 'left'})</span>}
               </td>
               <td>
                 {(t.initialAllocation + t.rebuys).toLocaleString()}

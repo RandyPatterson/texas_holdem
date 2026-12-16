@@ -12,6 +12,7 @@ import {
   leaveTable,
   pauseTable,
   participantIds,
+  removePlayer,
   requestEnd,
   requestPause,
   requestRebuy,
@@ -115,6 +116,9 @@ export function parseCommand(raw: unknown): CommandRequest | null {
   }
   if (p.kind === 'rebuy' && (p.amount === null || Number.isSafeInteger(p.amount))) {
     return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'rebuy', amount: p.amount as number | null } };
+  }
+  if (p.kind === 'removePlayer' && typeof p.playerId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(p.playerId)) {
+    return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'removePlayer', playerId: p.playerId } };
   }
   if (p.kind === 'rebuyDecision' && typeof p.requestId === 'string' && /^r\d{1,6}$/.test(p.requestId) && typeof p.approve === 'boolean') {
     return {
@@ -370,9 +374,9 @@ export class TableService {
     const name = normalizeName(nameRaw);
     const tableId = this.tableIdForInvite(inviteId);
     if (!tableId) throw new RequestError(404, 'This invite link is not valid');
-    if (existingCredential && this.authenticate(inviteId, existingCredential)) {
-      throw new RequestError(409, 'You already have a seat at this table');
-    }
+    const existing = existingCredential ? this.authenticate(inviteId, existingCredential) : null;
+    if (existing?.left) throw new RequestError(409, 'This browser already left this table and cannot take a new seat');
+    if (existing) throw new RequestError(409, 'You already have a seat at this table');
     const state = this.load(tableId);
     const playerId = randomId();
     const credential = newCredential();
@@ -401,8 +405,10 @@ export class TableService {
     const auth = credential ? this.authenticate(inviteId, credential) : null;
     const seated = !!auth && !auth.left;
     const left = !!auth?.left;
+    const removed = left && state.departed.some((d) => d.playerId === auth!.playerId && d.removed);
     let message: string | null = null;
-    if (left) message = 'You left this table. Your results stay available below.';
+    if (removed) message = 'The host removed you from this table. Your results stay available below.';
+    else if (left) message = 'You left this table. Your results stay available below.';
     else if (!seated) {
       if (state.status === 'ended') message = 'This session has ended.';
       else if (seatsTaken >= state.seats.length) message = 'This table is full.';
@@ -415,6 +421,7 @@ export class TableService {
       joinable: !seated && !left && message === null,
       seated,
       left,
+      removed,
       message,
     };
   }
@@ -459,7 +466,8 @@ export class TableService {
              WHERE p.table_id = ? GROUP BY p.id ORDER BY p.left_at IS NOT NULL, p.seat, p.created_at`,
           )
     ).all(tableId) as (Omit<SessionResultRow, 'left'> & { left: number })[];
-    const totals: SessionResultRow[] = rows.map((r) => ({ ...r, left: r.left === 1 }));
+    const removedIds = new Set(state.departed.filter((d) => d.removed).map((d) => d.playerId));
+    const totals: SessionResultRow[] = rows.map((r) => ({ ...r, left: r.left === 1, removed: removedIds.has(r.playerId) }));
     return { status: state.status, hands, totals, final };
   }
 
@@ -611,6 +619,9 @@ export class TableService {
       } else if (payload.kind === 'rebuyDecision') {
         commandType = payload.approve ? 'approveRebuy' : 'declineRebuy';
         next = decideRebuy(state, actorId, payload.requestId, payload.approve, now);
+      } else if (payload.kind === 'removePlayer') {
+        commandType = 'removePlayer';
+        next = removePlayer(state, actorId, payload.playerId, now);
       } else {
         commandType = payload.action;
         if (payload.action === 'start') {
@@ -640,6 +651,15 @@ export class TableService {
         handNumber: state.hand?.handNumber ?? null,
       });
       this.afterCommit(committed);
+      // Removing someone the table was paused for may mean everyone left in the hand is now here.
+      if (
+        payload.kind === 'removePlayer' &&
+        committed.status === 'paused' &&
+        committed.pauseReason === 'disconnect' &&
+        this.everyoneConnected(tableId, committed)
+      ) {
+        this.runSystem(tableId, `resume-${committed.version}`, 'resume', (s) => resumeAfterReconnect(s, now));
+      }
       return { ok: true, version: committed.version };
     } catch (err) {
       this.log(`Commit failed for table ${tableId}: ${(err as Error).message}`);

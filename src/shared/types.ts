@@ -32,7 +32,9 @@ export type CommandPayload =
   /** Ask the host for more chips; `amount: null` withdraws an unanswered request. */
   | { kind: 'rebuy'; amount: number | null }
   /** Host only: approve or decline a rebuy request. */
-  | { kind: 'rebuyDecision'; requestId: string; approve: boolean };
+  | { kind: 'rebuyDecision'; requestId: string; approve: boolean }
+  /** Host only: remove another player from the table (after the current hand if they are in it). */
+  | { kind: 'removePlayer'; playerId: string };
 
 export interface CommandRequest {
   commandId: string;
@@ -134,6 +136,8 @@ export interface SeatView {
   sittingOut: 'player' | 'disconnected' | null;
   /** Leaving after the current hand (their turns are checked or folded automatically). */
   leaving: boolean;
+  /** The host is removing this player (as opposed to them choosing to leave). */
+  removedByHost: boolean;
   /** Seated during a hand they were not dealt into; plays from the next hand. */
   joinsNextHand: boolean;
   /** Chips of an unanswered or approved-but-not-yet-applied rebuy. */
@@ -202,6 +206,8 @@ export interface SessionResultRow {
   netResult: number;
   /** The player left before the session ended; closingStack is what they left with. */
   left: boolean;
+  /** The host removed the player (implies `left`). */
+  removed: boolean;
 }
 
 export interface ResultsResponse {
@@ -246,6 +252,8 @@ export interface TableInfoResponse {
   seated: boolean;
   /** This browser's seat left the table; its holder may still view results and history. */
   left: boolean;
+  /** That seat was removed by the host. */
+  removed: boolean;
   message: string | null;
 }
 

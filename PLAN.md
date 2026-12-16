@@ -211,6 +211,7 @@ Conventions decided 2026-12-16 (recommended defaults):
 - Sitting out takes effect from the next hand. Leaving mid-hand checks when free and folds otherwise on the player's turns, then removes them after the hand; the host cannot leave.
 - Approved rebuys apply only between hands; open rebuys lapse when the session ends.
 - Rebuys are a per-table choice made at creation (**Allow rebuys**, off by default, fixed for the session); with them off the rebuy controls are hidden and requests are refused.
+- The host can remove another player (requested after implementation); removal follows the leaving rules (checked or folded on their turns, removed after the hand, closing stack kept), and the removed browser cannot take a new seat.
 - With fewer than two players able to play, the table waits instead of ending; only the host ends a session.
 - Disconnects pause only while the player is contesting a hand; between hands, disconnected players are sat out at the next deal and returned automatically on reconnect.
 - Commands other than turn actions and start/resume are not rejected as stale; they are validated against the current state and deduplicated by command id.
@@ -225,7 +226,7 @@ Replace preview limitations with predictable behavior during connection failures
 
 ### Implementation Steps
 
-1. Replace pause-on-every-disconnect with persisted turn deadlines and bounded grace periods. Proposed defaults remain 30 seconds per turn plus one 30-second disconnect extension per player per hand.
+1. Replace pause-on-every-disconnect with persisted turn deadlines and bounded grace periods. Proposed defaults remain 2 minute per turn plus one 30-second disconnect extension per player per hand. make these configurable when creating table
 2. Automatically check when legal or otherwise fold on timeout; sit out players who remain disconnected for future hands.
 3. Ensure reconnects neither reset deadlines nor create multiple active controllers for one seat.
 4. Extend restart recovery to persisted timers: restore into a recovery pause and issue fresh deadlines only when the host resumes.
@@ -235,6 +236,7 @@ Replace preview limitations with predictable behavior during connection failures
 8. Add operational visibility for server availability, rejected actions, database failures, disk space, and backup outcomes without logging secrets.
 9. Validate three simultaneous nine-player tables against the proposed latency target and verify table/credential isolation.
 10. Finish accessibility and mixed-device usability fixes, then run a supervised friend-session pilot.
+
 
 ### Exit Gate
 

@@ -632,6 +632,8 @@ function Game({ invite }: { invite: string }) {
         </section>
       )}
 
+      {view.youAreHost && view.status !== 'ended' && <ManagePlayers view={view} disabled={disabled} send={send} />}
+
       {view.status !== 'ended' && (
         <SeatControls invite={invite} view={view} you={you} disabled={disabled} send={send} />
       )}
@@ -643,7 +645,7 @@ function Game({ invite }: { invite: string }) {
         </section>
       )}
 
-      <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}`} />
+      <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}-${occupied}`} />
 
       {view.status !== 'ended' && <TableLinks invite={invite} joinable={occupied < view.seats.length} />}
     </div>
@@ -651,6 +653,43 @@ function Game({ invite }: { invite: string }) {
 }
 
 type Send = ReturnType<typeof useTable>['send'];
+
+/** Host only: remove another player, by the same rules as leaving (after the hand if they're in it). */
+function ManagePlayers({ view, disabled, send }: { view: PlayerView; disabled: boolean; send: Send }) {
+  const others = view.seats.filter((s): s is SeatView => !!s && !s.isYou);
+  if (others.length === 0) return null;
+  const remove = (s: SeatView) => {
+    const message = s.inHand
+      ? `Remove ${s.name} from the table? They're in this hand: they'll be checked or folded on their turns and removed when it ends. Chips they've already bet stay in the pot. Their chip count is recorded in the results, and they can't play again from that browser.`
+      : `Remove ${s.name} from the table now? Their ${s.stack.toLocaleString()} chips are recorded in the results, and they can't play again from that browser.`;
+    if (window.confirm(message)) void send({ kind: 'removePlayer', playerId: s.playerId });
+  };
+  return (
+    <details className="panel manage-players">
+      <summary>Manage players</summary>
+      <ul>
+        {others.map((s) => (
+          <li key={s.playerId}>
+            <span>
+              <strong>{s.name}</strong> <span className="muted">· {s.stack.toLocaleString()} chips{s.connected ? '' : ' · disconnected'}</span>
+            </span>
+            {s.leaving ? (
+              <span className="muted">{s.removedByHost ? 'Removing after this hand' : 'Leaving after this hand'}</span>
+            ) : (
+              <button type="button" className="btn small fold" disabled={disabled} onClick={() => remove(s)} aria-label={`Remove ${s.name} from the table`}>
+                Remove
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="hint">
+        Removing someone works like them leaving: they're never folded out of turn, and their chips stay theirs in the
+        results. Removing a disconnected player also lets a paused hand continue.
+      </p>
+    </details>
+  );
+}
 
 /** Your seat: sit out or back in, ask for a rebuy, or leave the table. */
 function SeatControls({ invite, view, you, disabled, send }: { invite: string; view: PlayerView; you: SeatView; disabled: boolean; send: Send }) {
@@ -743,10 +782,15 @@ function SeatControls({ invite, view, you, disabled, send }: { invite: string; v
 
 /** Shown to a player whose seat has left the table: their results and history remain available. */
 function LeftTable({ invite }: { invite: string }) {
+  const [removed, setRemoved] = useState(false);
+  useEffect(() => {
+    api.tableInfo(invite).then((info) => setRemoved(info.removed), () => {});
+  }, [invite]);
   return (
     <div className="game">
       <p className="panel" role="status">
-        You left this table. Your closing chips are part of the session results below.
+        {removed ? 'The host removed you from this table.' : 'You left this table.'} Your closing chips are part of the
+        session results below.
       </p>
       <p>
         <a

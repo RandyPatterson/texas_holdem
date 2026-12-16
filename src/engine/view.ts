@@ -40,6 +40,7 @@ export function projectPlayerView(
       hasHiddenCards: !!hp && !isYou && !hp.folded,
       sittingOut: s.sittingOut ?? null,
       leaving: !!s.leaving,
+      removedByHost: !!s.removedByHost,
       joinsNextHand: !!hand && !hp && !s.sittingOut && s.stack > 0,
       rebuyPending: rebuy ? { amount: rebuy.amount, approved: rebuy.status === 'approved' } : null,
     };

@@ -34,7 +34,13 @@ export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
       kind: 'sitout',
     });
   }
-  if (seat.leaving) badges.push({ label: 'Leaving after this hand', short: 'Leaving', kind: 'leaving' });
+  if (seat.leaving) {
+    badges.push(
+      seat.removedByHost
+        ? { label: 'Removed by the host after this hand', short: 'Removing', kind: 'leaving' }
+        : { label: 'Leaving after this hand', short: 'Leaving', kind: 'leaving' },
+    );
+  }
   if (seat.joinsNextHand) badges.push({ label: 'Joins next hand', short: 'Next hand', kind: 'next' });
   if (seat.stack === 0 && !seat.inHand && view.status !== 'waiting') {
     badges.push({ label: view.settings.allowRebuys ? 'Out of chips (needs a rebuy)' : 'Out of chips', short: 'Out', kind: 'out' });

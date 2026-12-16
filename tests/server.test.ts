@@ -1157,3 +1157,41 @@ describe('friends session over sockets', () => {
     db.close();
   });
 });
+
+describe('host removing a player over sockets', () => {
+  it('unsticks a hand paused for a disconnected player, then locks that browser out but keeps its results', async () => {
+    const { base } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    const h = await connect(base, inviteId, hostCookie);
+    const g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    const hand = await h.waitFor((v) => !!v.hand);
+    const guestId = hand.seats.find((s) => s && !s.isYou)!.playerId;
+    expect(await g.send({ kind: 'removePlayer', playerId: hand.seats[hand.youSeat]!.playerId })).toMatchObject({
+      ok: false,
+      code: 'forbidden',
+    });
+
+    g.socket.disconnect();
+    await h.waitFor((v) => v.status === 'paused' && v.pauseReason === 'disconnect');
+    expect(await h.send({ kind: 'removePlayer', playerId: guestId })).toMatchObject({ ok: true });
+    await h.waitFor((v) => v.status === 'running');
+    // The host plays on; the guest is checked or folded by the rules, the hand ends, and their seat is freed.
+    for (let i = 0; i < 10 && h.latest().hand; i++) {
+      const legal = (await h.waitFor((v) => !v.hand || !!v.legalActions)).legalActions;
+      if (!legal) break;
+      await h.send(player(legal.canCheck ? 'check' : 'call'));
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const after = await h.waitFor((v) => v.handsCompleted === 1 && v.seats.every((s) => !s || s.isYou));
+    expect(after).toMatchObject({ status: 'running', waitingForPlayers: true });
+
+    const info = await (await fetch(`${base}/api/tables/${inviteId}`, { headers: { cookie: guestCookie } })).json();
+    expect(info).toMatchObject({ seated: false, left: true, removed: true, joinable: false, message: expect.stringMatching(/host removed you/) });
+    expect((await post(base, `/api/tables/${inviteId}/join`, { name: 'Again' }, guestCookie)).status).toBe(409);
+    await expect(connect(base, inviteId, guestCookie)).rejects.toThrow(/left-table/);
+    const results = (await (await fetch(`${base}/api/tables/${inviteId}/results`, { headers: { cookie: guestCookie } })).json()) as ResultsResponse;
+    expect(results.totals.find((t) => t.playerId === guestId)).toMatchObject({ left: true, removed: true });
+    expect(results.totals.reduce((sum, t) => sum + t.netResult, 0)).toBe(0);
+  });
+});

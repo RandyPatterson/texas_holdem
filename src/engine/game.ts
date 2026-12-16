@@ -43,6 +43,8 @@ export interface SeatState {
   sittingOut?: 'player' | 'disconnected' | null;
   /** Leaving once the current hand ends; their turns are checked or folded automatically. */
   leaving?: boolean;
+  /** The leave was the host removing this player rather than their own choice. */
+  removedByHost?: boolean;
 }
 
 export type RebuyStatus = 'requested' | 'approved' | 'applied' | 'declined' | 'cancelled';
@@ -68,6 +70,8 @@ export interface DepartedPlayer {
   closingStack: number;
   totalBuyIn: number;
   leftAt: string;
+  /** The host removed this player. */
+  removed?: boolean;
 }
 
 export interface HandPlayer {
@@ -762,6 +766,7 @@ function removeSeat(state: TableState, seat: SeatState, now: string): void {
     closingStack: seat.stack,
     totalBuyIn: seat.totalBuyIn,
     leftAt: now,
+    ...(seat.removedByHost ? { removed: true } : {}),
   });
   for (const r of state.rebuys) {
     if (r.playerId === seat.playerId && (r.status === 'requested' || r.status === 'approved')) {
@@ -930,13 +935,32 @@ export function leaveTable(state: TableState, playerId: string, now: string): Ta
   const seat = requireSeat(state, playerId);
   if (seat.isHost) throw new EngineError('illegal', 'The host cannot leave; end the session instead');
   if (seat.leaving) return state;
-  const next = clone(state);
-  const nextSeatState = seatOf(next, playerId)!;
+  return departOrMarkLeaving(clone(state), playerId, now, false);
+}
+
+/**
+ * Host removes a player, by the same rules as leaving: at once between hands (or when they
+ * are not dealt in); otherwise their committed chips stay in the pot, they are checked or
+ * folded on their turns, and they are removed when the hand ends. Their closing stack is kept.
+ */
+export function removePlayer(state: TableState, actorId: string, playerId: string, now: string): TableState {
+  requireHost(state, actorId);
+  if (state.status === 'ended') throw new EngineError('illegal', 'The session has ended');
+  const seat = seatOf(state, playerId);
+  if (!seat) throw new EngineError('invalid', 'That player is not at this table');
+  if (seat.isHost) throw new EngineError('illegal', 'The host cannot remove themselves; end the session instead');
+  if (seat.leaving && seat.removedByHost) return state;
+  return departOrMarkLeaving(clone(state), playerId, now, true);
+}
+
+function departOrMarkLeaving(next: TableState, playerId: string, now: string, byHost: boolean): TableState {
+  const seat = seatOf(next, playerId)!;
+  if (byHost) seat.removedByHost = true;
   if (next.hand?.players.some((p) => p.playerId === playerId)) {
-    nextSeatState.leaving = true;
+    seat.leaving = true;
     return actForLeaverOnTurn(next, now);
   }
-  removeSeat(next, nextSeatState, now);
+  removeSeat(next, seat, now);
   return next;
 }
 

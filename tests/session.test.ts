@@ -9,6 +9,7 @@ import {
   EngineError,
   leaveTable,
   legalActionsFor,
+  removePlayer,
   requestEnd,
   requestPause,
   requestRebuy,
@@ -229,5 +230,39 @@ describe('host pause', () => {
     expect(canDealNextHand(s)).toBe(true);
     // With no hand in progress, the pause is immediate.
     expect(requestPause(s, id(0))).toMatchObject({ status: 'paused', pauseReason: 'host' });
+  });
+});
+
+describe('host removing a player', () => {
+  it('only the host can, never the host, and by the leaving rules', () => {
+    let s = startSession(table(4), id(0), fullDeck(), NOW);
+    expect(() => removePlayer(s, id(1), id(2), NOW)).toThrow(/Only the host/);
+    expect(() => removePlayer(s, id(0), id(0), NOW)).toThrow(/cannot remove themselves/);
+    expect(() => removePlayer(s, id(0), 'nobody', NOW)).toThrow(/not at this table/);
+
+    // Seat 3 is first to act preflop facing the big blind: removed mid-hand, folded at once, blind-free.
+    expect(toAct(s)).toBe(3);
+    s = removePlayer(s, id(0), id(3), NOW);
+    expect(s.hand!.actions.at(-1)).toMatchObject({ seat: 3, action: 'fold' });
+    expect(s.seats[3]).toMatchObject({ leaving: true, removedByHost: true });
+    expect(projectPlayerView(s, id(1), () => true).seats[3]).toMatchObject({ leaving: true, removedByHost: true });
+    // Seat 2 (big blind, 10 in the pot) is removed while it's not their turn; their blind stays in the pot.
+    s = removePlayer(s, id(0), id(2), NOW);
+    expect(s.hand!.players.find((p) => p.seat === 2)!.contribution).toBe(10);
+    s = finishHand(s);
+    expect([s.seats[2], s.seats[3]]).toEqual([null, null]);
+    // Still in the hand, seat 2 wins it when everyone else folds: being removed never forfeits the pot.
+    expect(s.departed.map((d) => [d.seat, d.closingStack, d.removed])).toEqual([
+      [2, 1005, true],
+      [3, 1000, true],
+    ]);
+    expectReconciled(s);
+
+    // Between hands removal is immediate, and cancels the player's open rebuy.
+    s = requestRebuy(s, id(1), 200, NOW);
+    s = removePlayer(s, id(0), id(1), NOW);
+    expect(s.seats[1]).toBeNull();
+    expect(s.rebuys[0].status).toBe('cancelled');
+    expect(s.departed.at(-1)).toMatchObject({ playerId: id(1), removed: true });
   });
 });

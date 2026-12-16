@@ -128,6 +128,14 @@ Everything here is enforced by the server; the buttons only send requests.
   hand ends (an all-in player can still win). Your closing chips are recorded and count in the results. You can
   still open the results and hand history afterwards, but not play again from that seat; a departed player's name
   can't be reused at that table. The host can't leave; they end the session instead.
+- **Removing a player (host):** under **Manage players** the host can **Remove** any other player (with a
+  confirmation). It follows the leaving rules exactly: between hands the seat is freed at once; during a hand the
+  player's committed chips stay in the pot, they're checked when free and folded otherwise on their turns (never out
+  of turn), and they're removed when the hand ends, so they can still win it. Their closing chips are recorded, open
+  rebuy requests are cancelled, and the results mark them "(removed)". The removed player sees "The host removed you
+  from this table" with their results and history; that browser can't take a new seat. Removing a disconnected
+  player also lets a hand that was paused waiting for them continue. (With no accounts, someone could still rejoin
+  under a new name from another browser or after clearing cookies.)
 - **Dealer and blinds:** the button moves clockwise from its last seat to the next seat being dealt in, skipping
   empty, sitting-out, leaving and zero-chip seats; the blinds follow the same rule (no dead button).
 - **Rebuys (optional, off by default):** when creating a table the host chooses **Allow rebuys** (hover the ⓘ for
