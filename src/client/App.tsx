@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { HostActionType, TableInfoResponse } from '../shared/types';
+import type { HostActionType, PlayerView, ResultsResponse, SeatView, TableInfoResponse } from '../shared/types';
 import { MAX_NAME_LENGTH } from '../shared/types';
 import { ActionBar } from './ActionBar';
 import { api, ApiError } from './api';
@@ -10,7 +10,8 @@ import { useTableSounds } from './useTableSounds';
 import { useTurnHold } from './useTurnHold';
 import { useWinBanner, WinBanner } from './WinBanner';
 import { ObserverPage } from './ObserverPage';
-import { HandSummaryView, ResultsPanel } from './Results';
+import { HandSummaryView, ResultsPanel, SessionTotals } from './Results';
+import { PlayingCard } from './PlayingCard';
 import { TableView } from './TableView';
 import { useTable } from './useTable';
 
@@ -30,6 +31,7 @@ function usePath(): string {
 export function App() {
   const path = usePath();
   const match = path.match(/^\/t\/([A-Za-z0-9_-]+)\/?$/);
+  const history = path.match(/^\/t\/([A-Za-z0-9_-]+)\/history\/?$/);
   const observe = path.match(/^\/observe\/([A-Za-z0-9_-]+)\/?$/);
   return (
     <div className="app">
@@ -50,6 +52,8 @@ export function App() {
       <main>
         {observe ? (
           <ObserverPage invite={observe[1]} />
+        ) : history ? (
+          <HistoryPage invite={history[1]} />
         ) : match ? (
           <TablePage invite={match[1]} />
         ) : (
@@ -339,6 +343,7 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
   const [startingStack, setStartingStack] = useState(1000);
   const [smallBlind, setSmallBlind] = useState(5);
   const [bigBlind, setBigBlind] = useState(10);
+  const [allowRebuys, setAllowRebuys] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -348,7 +353,7 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
     setBusy(true);
     setError(null);
     try {
-      const { inviteId } = await api.createTable(name, { startingStack, smallBlind, bigBlind });
+      const { inviteId } = await api.createTable(name, { startingStack, smallBlind, bigBlind, allowRebuys });
       navigate(`/t/${inviteId}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return onSessionExpired();
@@ -361,7 +366,7 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
   return (
     <form className="panel" onSubmit={submit}>
       <h1>Host a private table</h1>
-      <p className="muted">Invite 1 to 8 friends (2–9 players), fixed blinds, no-limit Hold'em. Everyone sits down before the host starts.</p>
+      <p className="muted">Invite 1 to 8 friends (2–9 players), fixed blinds, no-limit Hold'em. Friends can take any open seat during the session.</p>
       <div className="field">
         <label htmlFor="host-name">Your display name</label>
         <input id="host-name" required maxLength={MAX_NAME_LENGTH} value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
@@ -370,6 +375,26 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
       <div className="field-row">
         <NumberField id="sb" label="Small blind" value={smallBlind} onChange={setSmallBlind} />
         <NumberField id="bb" label="Big blind" value={bigBlind} onChange={setBigBlind} />
+      </div>
+      <div className="field checkbox-field">
+        <span className="tooltip-wrap setting-tip">
+          <label htmlFor="allow-rebuys">
+            <input
+              id="allow-rebuys"
+              type="checkbox"
+              checked={allowRebuys}
+              aria-describedby="allow-rebuys-tip"
+              onChange={(e) => setAllowRebuys(e.target.checked)}
+            />{' '}
+            Allow rebuys <span className="info-dot" aria-hidden="true">ⓘ</span>
+          </label>
+          <span id="allow-rebuys-tip" role="tooltip" className="tooltip">
+            Lets players ask you for more chips during the session, for example after running out. You approve or decline
+            each request, and approved chips are added between hands, never during one. Rebuys count toward each player's
+            buy-in in the results. Off: a player who runs out of chips can't play again this session. This can't be
+            changed after the table is created.
+          </span>
+        </span>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       <button type="submit" className="btn primary" disabled={busy}>
@@ -397,6 +422,7 @@ function TablePage({ invite }: { invite: string }) {
   if (error) return <p className="panel error" role="alert">{error}</p>;
   if (!info) return <p className="panel">Loading…</p>;
   if (info.seated) return <Game invite={invite} />;
+  if (info.left) return <LeftTable invite={invite} />;
   if (!info.joinable) return <p className="panel">{info.message}</p>;
 
   const join = async (e: FormEvent) => {
@@ -417,8 +443,13 @@ function TablePage({ invite }: { invite: string }) {
       <h1>Join the table</h1>
       <p className="muted">
         Blinds {info.settings.smallBlind}/{info.settings.bigBlind} · starting stack{' '}
-        {info.settings.startingStack.toLocaleString()} play chips
+        {info.settings.startingStack.toLocaleString()} play chips · {info.settings.allowRebuys ? 'rebuys allowed' : 'no rebuys'}
       </p>
+      {info.status !== 'waiting' && (
+        <p className="banner" role="status">
+          A game is in progress. You can sit down now and you'll be dealt in from the next hand.
+        </p>
+      )}
       <div className="field">
         <label htmlFor="join-name">Your display name</label>
         <input id="join-name" required maxLength={MAX_NAME_LENGTH} value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
@@ -477,6 +508,7 @@ function Game({ invite }: { invite: string }) {
   const winBanner = useWinBanner(liveView);
 
   if (connection === 'rejected') return <p className="panel error">You no longer have a seat at this table.</p>;
+  if (connection === 'left') return <LeftTable invite={invite} />;
   if (connection === 'superseded') {
     return <p className="panel">This seat was opened in another window or device. Reload to use it here instead.</p>;
   }
@@ -485,9 +517,10 @@ function Game({ invite }: { invite: string }) {
   const live = connection === 'connected' && synced;
   const you = view.seats[view.youSeat]!;
   const host = (action: HostActionType) => send({ kind: 'host', action });
-  // Only players with chips or cards in the current hand need to be connected.
-  const everyoneConnected = view.seats.every((s) => !s || s.connected || (s.stack === 0 && !s.inHand));
+  // Only players still contesting the current hand must be connected to resume.
+  const everyoneConnected = view.seats.every((s) => !s || s.connected || !s.inHand || s.folded || s.leaving);
   const occupied = view.seats.filter(Boolean).length;
+  const disabled = !live || pending;
 
   return (
     <div className="game">
@@ -538,21 +571,69 @@ function Game({ invite }: { invite: string }) {
       {view.youAreHost && view.status !== 'ended' && (
         <div className="host-controls" role="group" aria-label="Host controls">
           {view.status === 'waiting' && (
-            <button type="button" className="btn primary" disabled={!live || pending || occupied < 2 || !everyoneConnected} onClick={() => host('start')}>
+            <button type="button" className="btn primary" disabled={disabled || occupied < 2} onClick={() => host('start')}>
               Start game
             </button>
           )}
-          {view.status === 'paused' && view.pauseReason === 'restart' && (
-            <button type="button" className="btn primary" disabled={!live || pending || !everyoneConnected} onClick={() => host('resume')}>
+          {view.status === 'paused' && view.pauseReason !== 'disconnect' && (
+            <button type="button" className="btn primary" disabled={disabled || !everyoneConnected} onClick={() => host('resume')}>
               Resume game
             </button>
           )}
+          {view.status === 'running' && !view.endRequested &&
+            (view.pauseRequested ? (
+              <button type="button" className="btn" disabled={disabled} onClick={() => host('resume')}>
+                Cancel pause
+              </button>
+            ) : (
+              <button type="button" className="btn" disabled={disabled} onClick={() => host('pauseAfterHand')}>
+                {view.hand ? 'Pause after this hand' : 'Pause'}
+              </button>
+            ))}
           {!view.endRequested && (
-            <button type="button" className="btn" disabled={!live || pending} onClick={() => host('endAfterHand')}>
+            <button type="button" className="btn" disabled={disabled} onClick={() => host('endAfterHand')}>
               {view.hand ? 'End after this hand' : 'End session'}
             </button>
           )}
         </div>
+      )}
+
+      {view.youAreHost && view.settings.allowRebuys && view.rebuyRequests.length > 0 && view.status !== 'ended' && (
+        <section className="panel rebuy-requests" aria-label="Rebuy requests">
+          <h2>Rebuy requests</h2>
+          <ul>
+            {view.rebuyRequests.map((r) => (
+              <li key={r.id}>
+                <span>
+                  <strong>{r.name}</strong> asks for {r.amount.toLocaleString()} chips
+                </span>
+                <span className="rebuy-buttons">
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    disabled={disabled}
+                    onClick={() => send({ kind: 'rebuyDecision', requestId: r.id, approve: true })}
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={disabled}
+                    onClick={() => send({ kind: 'rebuyDecision', requestId: r.id, approve: false })}
+                  >
+                    Decline
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="hint">Approved chips are added between hands, never to a hand in progress.</p>
+        </section>
+      )}
+
+      {view.status !== 'ended' && (
+        <SeatControls invite={invite} view={view} you={you} disabled={disabled} send={send} />
       )}
 
       {view.lastHand && (
@@ -564,7 +645,175 @@ function Game({ invite }: { invite: string }) {
 
       <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}`} />
 
-      {view.status !== 'ended' && <TableLinks invite={invite} joinable={view.status === 'waiting'} />}
+      {view.status !== 'ended' && <TableLinks invite={invite} joinable={occupied < view.seats.length} />}
+    </div>
+  );
+}
+
+type Send = ReturnType<typeof useTable>['send'];
+
+/** Your seat: sit out or back in, ask for a rebuy, or leave the table. */
+function SeatControls({ invite, view, you, disabled, send }: { invite: string; view: PlayerView; you: SeatView; disabled: boolean; send: Send }) {
+  const [amount, setAmount] = useState(view.settings.startingStack);
+  const rebuy = you.rebuyPending;
+  const request = view.rebuyRequests.find((r) => r.playerId === you.playerId);
+
+  return (
+    <section className="panel seat-controls" aria-label="Your seat">
+      <div className="seat-actions">
+        {you.leaving ? (
+          <p className="muted">You're leaving after this hand. Your chips stay in the pot until it ends.</p>
+        ) : you.sittingOut ? (
+          <button type="button" className="btn" disabled={disabled} onClick={() => send({ kind: 'seat', action: 'return' })}>
+            I'm back: deal me in
+          </button>
+        ) : (
+          <button type="button" className="btn" disabled={disabled} onClick={() => send({ kind: 'seat', action: 'sitOut' })}>
+            {you.inHand ? 'Sit out from next hand' : 'Sit out'}
+          </button>
+        )}
+        {!you.isHost && !you.leaving && (
+          <button
+            type="button"
+            className="btn"
+            disabled={disabled}
+            onClick={() => {
+              const message = you.inHand
+                ? 'Leave the table? You will be checked or folded for the rest of this hand and leave when it ends. Your chips are recorded in the results.'
+                : 'Leave the table? Your chips are recorded in the results and your seat is freed.';
+              if (window.confirm(message)) void send({ kind: 'seat', action: 'leave' });
+            }}
+          >
+            Leave table
+          </button>
+        )}
+      </div>
+      {view.settings.allowRebuys && !you.leaving &&
+        (rebuy ? (
+          <p className="rebuy-status" role="status">
+            {rebuy.approved
+              ? `Rebuy of ${rebuy.amount.toLocaleString()} approved: added ${view.hand ? 'after this hand' : 'now'}.`
+              : `Rebuy of ${rebuy.amount.toLocaleString()} requested: waiting for the host.`}{' '}
+            {!rebuy.approved && request && (
+              <button type="button" className="btn small" disabled={disabled} onClick={() => send({ kind: 'rebuy', amount: null })}>
+                Cancel request
+              </button>
+            )}
+          </p>
+        ) : (
+          <form
+            className="rebuy-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (Number.isSafeInteger(amount) && amount > 0) void send({ kind: 'rebuy', amount });
+            }}
+          >
+            <label htmlFor="rebuy-amount">{you.stack === 0 && !you.inHand ? 'Out of chips? Rebuy' : 'Rebuy chips'}</label>
+            <div className="raise-row">
+              <input
+                id="rebuy-amount"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                required
+                value={Number.isNaN(amount) ? '' : amount}
+                onChange={(e) => setAmount(e.target.valueAsNumber)}
+              />
+              <button type="submit" className="btn small" disabled={disabled}>
+                Ask the host
+              </button>
+            </div>
+          </form>
+        ))}
+      <p className="hint">
+        <a
+          href={`/t/${invite}/history`}
+          onClick={(e) => {
+            e.preventDefault();
+            navigate(`/t/${invite}/history`);
+          }}
+        >
+          Hand history and session results
+        </a>
+      </p>
+    </section>
+  );
+}
+
+/** Shown to a player whose seat has left the table: their results and history remain available. */
+function LeftTable({ invite }: { invite: string }) {
+  return (
+    <div className="game">
+      <p className="panel" role="status">
+        You left this table. Your closing chips are part of the session results below.
+      </p>
+      <p>
+        <a
+          href={`/t/${invite}/history`}
+          onClick={(e) => {
+            e.preventDefault();
+            navigate(`/t/${invite}/history`);
+          }}
+        >
+          Open the hand history
+        </a>
+      </p>
+      <ResultsPanel invite={invite} refreshKey="left" />
+    </div>
+  );
+}
+
+/** Every saved hand (with only the cards that were shown) and the session totals, for this table's players. */
+function HistoryPage({ invite }: { invite: string }) {
+  const [results, setResults] = useState<ResultsResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.results(invite).then(setResults, (e: Error) => setError(e.message));
+  }, [invite]);
+
+  const back = (
+    <a
+      href={`/t/${invite}`}
+      className="back-link"
+      onClick={(e) => {
+        e.preventDefault();
+        navigate(`/t/${invite}`);
+      }}
+    >
+      ← Back to the table
+    </a>
+  );
+  if (error) {
+    return (
+      <div className="game">
+        {back}
+        <p className="panel error" role="alert">
+          {error}
+        </p>
+      </div>
+    );
+  }
+  if (!results) return <p className="panel">Loading…</p>;
+  return (
+    <div className="game history-page">
+      {back}
+      <SessionTotals results={results} />
+      <section className="panel" aria-labelledby="history-title">
+        <h2 id="history-title">Hand history ({results.hands.length})</h2>
+        {results.hands.length === 0 && <p className="muted">No hands have been completed yet.</p>}
+        {results.hands.map((h) => (
+          <article key={h.handNumber} className="history-hand">
+            <h3>
+              Hand #{h.handNumber} <span className="muted">{new Date(h.completedAt).toLocaleTimeString()}</span>{' '}
+              {h.board.map((c) => (
+                <PlayingCard key={c} card={c} small />
+              ))}
+            </h3>
+            <HandSummaryView hand={h} />
+          </article>
+        ))}
+      </section>
     </div>
   );
 }

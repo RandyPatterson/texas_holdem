@@ -4,7 +4,7 @@ import type { CommandPayload, CommandResult, PlayerView } from '../shared/types'
 import { newCommandId } from './api';
 import { releaseSounds, sfx, suppressSounds } from './sound';
 
-export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'superseded' | 'rejected' | 'full';
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'superseded' | 'rejected' | 'full' | 'left';
 
 /** Live table state over Socket.IO. Observers connect without a seat and receive a read-only view. */
 export function useTable(invite: string, observer = false) {
@@ -48,6 +48,11 @@ export function useTable(invite: string, observer = false) {
       superseded = true; // do not reconnect
       setConnection('full');
     });
+    socket.on('left', () => {
+      superseded = true; // the seat is gone; do not reconnect
+      setConnection('left');
+      setSynced(false);
+    });
     socket.on('superseded', () => {
       superseded = true;
       setConnection('superseded');
@@ -61,7 +66,10 @@ export function useTable(invite: string, observer = false) {
       if (reason === 'io server disconnect') setTimeout(() => socket.connect(), 1000);
     });
     socket.on('connect_error', (err) => {
-      if (err.message === 'not-seated' || err.message === 'invalid-table') {
+      if (err.message === 'left-table') {
+        setConnection('left');
+        socket.disconnect();
+      } else if (err.message === 'not-seated' || err.message === 'invalid-table') {
         setConnection('rejected');
         socket.disconnect();
       } else {

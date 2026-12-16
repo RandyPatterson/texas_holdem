@@ -12,7 +12,7 @@ This is a proposed implementation sequence for `PRD.md`. Early phases are contro
 | --- | --- | --- | --- |
 | 1. Basic heads-up game | **Complete** (approved 2026-12-14) | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
 | 2. Full multiplayer table | **Complete** (approved 2026-12-14) | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
-| 3. Complete friends session | Not started | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
+| 3. Complete friends session | **Implemented** (2026-12-16, awaiting approval) | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
 | 4. Resilient hosted release | Not started | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
 
 ### Foundations That Are Not Deferred
@@ -153,6 +153,8 @@ Conventions decided 2026-12-14: simple moving button with no dead button; the pr
 
 ## Phase 3: Session Management and Saved Results
 
+**Status: Implemented 2026-12-16 — awaiting approval.** See [Phase 3 Completion Record](#phase-3-completion-record).
+
 Depends on: phase 2.
 
 ### Goal
@@ -185,6 +187,33 @@ Support an evening of casual poker, not just a fixed group playing consecutive h
 - Ending a session after the current hand records final balances exactly once.
 - Session net results sum to zero, accounting for all allocations, rebuys, and departures.
 - History reveals only permitted showdown cards and remains accessible to authorized participants after restart.
+
+### Phase 3 Completion Record
+
+Implemented 2026-12-16; awaiting approval. Behavior is documented under "Session management (Phase 3)" in [README.md](./README.md).
+
+Exit gate evidence:
+
+- Mid-hand joiner: seated with no cards, no actions and no other player's cards in their view, then dealt in next hand (`tests/session.test.ts`, and over sockets in `tests/server.test.ts`).
+- Leaving and sitting out: a player leaving mid-hand keeps their blind in the pot, is folded facing a bet and checked when free, and is removed with their closing stack when the hand ends; a seat sitting out plays the current hand, then the button and blinds skip it and return to it after "I'm back". Chips on the table plus departed balances always equal all buy-ins.
+- Rebuys: a non-host approval is forbidden; a retried approval command returns its saved outcome; a second approval is rejected; the database holds exactly one rebuy row keyed by its request id.
+- A rebuy approved mid-hand leaves that hand's stack and every legal action unchanged and is applied when the hand ends; a busted player's table waits, and an approved rebuy between hands lets dealing resume.
+- Ending after the current hand writes one final result per player (including a departed player), summing to zero.
+- After a restart, a departed player can still read the final results and hand history; their unrevealed hole cards are absent; the invite link alone is refused.
+- Host pause after the hand: no hand is dealt until the host resumes.
+- Database migration 2 rebuilds `players` (adds `left_at`, a seat is unique only among seated players) and adds a unique rebuy request id to `buy_ins`; a phase 2 database upgrades with rows and foreign keys intact.
+- Browser (headless Edge, 390 px wide): a third player joined mid-hand ("Joins next hand", no cards); a rebuy request reached only the host, was approved, applied after the hand (1,400 buy-in); pause after the hand and resume worked; the departed player saw "(left)" in the results and opened the hand history; no horizontal scrolling.
+- All 104 automated tests pass (`npm test`); the build is clean.
+
+Conventions decided 2026-12-16 (recommended defaults):
+
+- A mid-session joiner is dealt in from the next hand regardless of position (no waiting for the big blind).
+- Sitting out takes effect from the next hand. Leaving mid-hand checks when free and folds otherwise on the player's turns, then removes them after the hand; the host cannot leave.
+- Approved rebuys apply only between hands; open rebuys lapse when the session ends.
+- Rebuys are a per-table choice made at creation (**Allow rebuys**, off by default, fixed for the session); with them off the rebuy controls are hidden and requests are refused.
+- With fewer than two players able to play, the table waits instead of ending; only the host ends a session.
+- Disconnects pause only while the player is contesting a hand; between hands, disconnected players are sat out at the next deal and returned automatically on reconnect.
+- Commands other than turn actions and start/resume are not rejected as stale; they are validated against the current state and deduplicated by command id.
 
 ## Phase 4: Resilience and Hosted Release
 

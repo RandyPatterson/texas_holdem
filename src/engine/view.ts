@@ -1,5 +1,5 @@
-import type { HandSummary, PlayerView, SeatView } from '../shared/types';
-import { buildPots, legalActionsFor, participantIds, type TableState } from './game';
+import type { HandSummary, PlayerView, RebuyRequestView, SeatView } from '../shared/types';
+import { buildPots, canDealNextHand, legalActionsFor, participantIds, rebuysAllowed, type TableState } from './game';
 
 /**
  * Project the authoritative state into what one player may see. This is the
@@ -22,6 +22,7 @@ export function projectPlayerView(
     if (!s) return null;
     const hp = hand?.players.find((p) => p.seat === s.seat);
     const isYou = s.playerId === viewerId;
+    const rebuy = state.rebuys.find((r) => r.playerId === s.playerId && (r.status === 'requested' || r.status === 'approved'));
     return {
       seat: s.seat,
       playerId: s.playerId,
@@ -37,8 +38,25 @@ export function projectPlayerView(
       inHand: !!hp,
       holeCards: hp && isYou ? [...hp.holeCards] : null,
       hasHiddenCards: !!hp && !isYou && !hp.folded,
+      sittingOut: s.sittingOut ?? null,
+      leaving: !!s.leaving,
+      joinsNextHand: !!hand && !hp && !s.sittingOut && s.stack > 0,
+      rebuyPending: rebuy ? { amount: rebuy.amount, approved: rebuy.status === 'approved' } : null,
     };
   });
+
+  const toRequest = (r: TableState['rebuys'][number]): RebuyRequestView => ({
+    id: r.id,
+    playerId: r.playerId,
+    name: r.name,
+    amount: r.amount,
+    requestedAt: r.requestedAt,
+  });
+  const rebuyRequests =
+    viewerId === null
+      ? []
+      : state.rebuys.filter((r) => r.status === 'requested' && (viewerSeat!.isHost || r.playerId === viewerId)).map(toRequest);
+  const waitingForPlayers = state.status === 'running' && !hand && !canDealNextHand(state);
 
   let notice: string | null = null;
   const occupied = state.seats.filter(Boolean).length;
@@ -52,7 +70,9 @@ export function projectPlayerView(
     const missing = state.seats
       .filter((s) => s && participants.includes(s.playerId) && !connected(s.playerId))
       .map((s) => s!.name);
-    if (state.pauseReason === 'restart') {
+    if (state.pauseReason === 'host') {
+      notice = 'The host paused the game. Play continues when the host resumes.';
+    } else if (state.pauseReason === 'restart') {
       notice = missing.length
         ? `The server restarted; the game was restored. Waiting for ${missing.join(', ')} to reconnect.`
         : 'The server restarted; the game was restored. Everyone is connected; the host can resume.';
@@ -65,6 +85,12 @@ export function projectPlayerView(
     notice = 'This session has ended.';
   } else if (state.endRequested) {
     notice = 'The host will end the session after this hand.';
+  } else if (state.pauseRequested) {
+    notice = 'The host will pause the game after this hand.';
+  } else if (waitingForPlayers) {
+    notice = rebuysAllowed(state)
+      ? 'Waiting for at least two players who can play: with chips (rebuy) and sitting in, or a new player joining.'
+      : 'Waiting for at least two players who can play: with chips and sitting in, or a new player joining.';
   }
 
   return {
@@ -100,6 +126,9 @@ export function projectPlayerView(
     lastHandOwnCards: viewerId === null ? null : (state.lastHandHoleCards?.[viewerId] ?? null),
     handsCompleted: state.handsCompleted,
     notice,
+    pauseRequested: state.pauseRequested,
+    waitingForPlayers,
+    rebuyRequests,
   };
 }
 

@@ -5,7 +5,9 @@ import path from 'node:path';
 export type DB = Database.Database;
 
 // Append-only list of migrations. Never edit an applied migration; add a new one.
-const MIGRATIONS: { version: number; sql: string }[] = [
+// `rebuildsTables` follows SQLite's table-rebuild procedure: foreign keys are switched off
+// for the migration and every reference is re-checked before it commits.
+export const MIGRATIONS: { version: number; sql: string; rebuildsTables?: boolean }[] = [
   {
     version: 1,
     sql: `
@@ -97,6 +99,35 @@ const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Phase 3: players can leave (their row stays for results, the seat can be reused),
+    // and each applied rebuy is recorded once, keyed by its request id.
+    version: 2,
+    rebuildsTables: true,
+    sql: `
+      CREATE TABLE players_new (
+        id TEXT PRIMARY KEY,
+        table_id TEXT NOT NULL REFERENCES game_tables(id),
+        seat INTEGER NOT NULL,
+        display_name TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        credential_hash TEXT NOT NULL UNIQUE,
+        is_host INTEGER NOT NULL DEFAULT 0,
+        stack INTEGER NOT NULL CHECK (stack >= 0),
+        created_at TEXT NOT NULL,
+        left_at TEXT,
+        UNIQUE (table_id, name_key)
+      );
+      INSERT INTO players_new (id, table_id, seat, display_name, name_key, credential_hash, is_host, stack, created_at)
+        SELECT id, table_id, seat, display_name, name_key, credential_hash, is_host, stack, created_at FROM players;
+      DROP TABLE players;
+      ALTER TABLE players_new RENAME TO players;
+      CREATE UNIQUE INDEX players_active_seat ON players (table_id, seat) WHERE left_at IS NULL;
+
+      ALTER TABLE buy_ins ADD COLUMN request_id TEXT;
+      CREATE UNIQUE INDEX buy_ins_one_per_request ON buy_ins (table_id, request_id) WHERE request_id IS NOT NULL;
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -125,12 +156,22 @@ export function migrate(db: DB): void {
   }
   for (const m of MIGRATIONS) {
     if (applied.has(m.version)) continue;
-    db.transaction(() => {
-      db.exec(m.sql);
-      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
-        m.version,
-        new Date().toISOString(),
-      );
-    })();
+    // PRAGMA foreign_keys cannot change inside a transaction.
+    if (m.rebuildsTables) db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        db.exec(m.sql);
+        if (m.rebuildsTables) {
+          const broken = db.pragma('foreign_key_check') as unknown[];
+          if (broken.length) throw new Error(`Migration ${m.version} would break ${broken.length} foreign key reference(s)`);
+        }
+        db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
+          m.version,
+          new Date().toISOString(),
+        );
+      })();
+    } finally {
+      if (m.rebuildsTables) db.pragma('foreign_keys = ON');
+    }
   }
 }

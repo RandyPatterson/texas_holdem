@@ -112,10 +112,10 @@ describe('sound cues', () => {
     const running = startSession(table(2), id(0), fullDeck(), NOW);
     const paused = pauseTable(running, 'disconnect');
     expect(names(running, paused)).toEqual(['paused']);
-    expect(names(paused, resumeAfterReconnect(paused))).toEqual(['turn', 'resumed']);
+    expect(names(paused, resumeAfterReconnect(paused, NOW))).toEqual(['turn', 'resumed']);
 
     const folded = act(running, 0, { type: 'fold' });
-    expect(names(folded, requestEnd(folded, id(0)))).toEqual(['sessionEnd']);
+    expect(names(folded, requestEnd(folded, id(0), NOW))).toEqual(['sessionEnd']);
   });
 
   it('holds the turn after money enters the pot, but not after a check or fold', () => {

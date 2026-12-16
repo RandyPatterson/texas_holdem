@@ -27,7 +27,27 @@ export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
   if (seat.folded) badges.push({ label: 'Folded', short: 'Folded', kind: 'folded' });
   if (seat.allIn) badges.push({ label: 'All-in', short: 'All-in', kind: 'allin' });
   if (!seat.connected) badges.push({ label: 'Disconnected', short: 'Away', kind: 'disconnected' });
-  if (!hand && seat.stack === 0 && view.status !== 'waiting') badges.push({ label: 'Out of chips', short: 'Out', kind: 'out' });
+  if (seat.sittingOut) {
+    badges.push({
+      label: seat.sittingOut === 'disconnected' ? 'Sitting out (disconnected)' : 'Sitting out',
+      short: 'Sitting out',
+      kind: 'sitout',
+    });
+  }
+  if (seat.leaving) badges.push({ label: 'Leaving after this hand', short: 'Leaving', kind: 'leaving' });
+  if (seat.joinsNextHand) badges.push({ label: 'Joins next hand', short: 'Next hand', kind: 'next' });
+  if (seat.stack === 0 && !seat.inHand && view.status !== 'waiting') {
+    badges.push({ label: view.settings.allowRebuys ? 'Out of chips (needs a rebuy)' : 'Out of chips', short: 'Out', kind: 'out' });
+  }
+  if (seat.rebuyPending) {
+    badges.push({
+      label: seat.rebuyPending.approved
+        ? `Rebuy of ${seat.rebuyPending.amount.toLocaleString()} approved: added after this hand`
+        : `Rebuy of ${seat.rebuyPending.amount.toLocaleString()} requested`,
+      short: 'Rebuy',
+      kind: 'rebuy',
+    });
+  }
   if (!hand && view.lastHand?.mucked?.some((m) => m.seat === seat.seat)) {
     badges.push({ label: 'Mucked (cards not shown)', short: 'Mucked', kind: 'mucked' });
   }
@@ -47,7 +67,7 @@ export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
 
   return (
     <section
-      className={`seat${compact ? ' compact' : ''}${toAct ? ' to-act' : ''}${seat.folded ? ' folded' : ''}${seat.isYou ? ' you' : ''}`}
+      className={`seat${compact ? ' compact' : ''}${toAct ? ' to-act' : ''}${seat.folded ? ' folded' : ''}${seat.isYou ? ' you' : ''}${seat.sittingOut ? ' sitting-out' : ''}`}
       aria-label={`${seat.name}${seat.isYou ? ' (you)' : ''}: ${status.join(', ')}`}
     >
       <div className="seat-head">

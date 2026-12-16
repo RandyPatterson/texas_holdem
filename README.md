@@ -3,9 +3,10 @@
 Private, play-money, no-limit Texas Hold'em for friends, played from phone and laptop browsers.
 See [PRD.md](./PRD.md) for requirements and [PLAN.md](./PLAN.md) for the phased plan.
 
-**Current scope: Phase 2 — full multiplayer table (complete, approved 2026-12-14).** 2–9 players, fixed blinds,
-multiway betting with side pots and short all-ins, server-authoritative rules, private cards, SQLite persistence,
-refresh/reconnect, and restart recovery into a host-resumed pause. Phase 1 (heads-up) was approved 2026-12-14.
+**Current scope: Phase 3 — complete friends session (implemented 2026-12-16, awaiting approval).** Players join
+mid-session, sit out and return, leave with their balance recorded, and rebuy with host approval; the host can pause
+after a hand; hand history and session results stay available to the table's players. Phases 1 (heads-up) and 2
+(2–9 player multiway play with side pots) were approved 2026-12-14.
 
 ## Screenshots
 
@@ -96,7 +97,7 @@ shown). It is never public: listing and deleting need an admin session (`401` ot
 | `src/server/db.ts` | SQLite connection settings and explicit, append-only migrations. |
 | `src/server/backup.ts` | Online backup, verification and restore. |
 | `src/client/` | React UI (table, betting controls, host controls, hand summary, session results). |
-| `tests/` | Vitest suites: `engine` (heads-up rules), `multiway` (2–9 players, side pots, raise rights, generated play), `server` (HTTP/sockets/SQLite, including a nine-client game), `soundCues` (which sounds each game event triggers). |
+| `tests/` | Vitest suites: `engine` (heads-up rules), `multiway` (2–9 players, side pots, raise rights, generated play), `server` (HTTP/sockets/SQLite, including a nine-client game and a full friends session), `session` (joining, sitting out, leaving, rebuys, host pause), `soundCues` (which sounds each game event triggers). |
 
 ## Configuration
 
@@ -112,6 +113,41 @@ shown). It is never public: listing and deleting need an admin session (`401` ot
 | `TRUST_PROXY` | `false` | Set `true` behind a TLS-terminating reverse proxy so rate limits see client IPs. |
 | `NEXT_HAND_DELAY_MS` | `5000` | Pause after a hand so players can read the result. |
 
+## Session management (Phase 3)
+
+Everything here is enforced by the server; the buttons only send requests.
+
+- **Joining mid-session:** the invite link works for any open seat until the session ends. Someone who sits down
+  during a hand is marked **Joins next hand**, gets no cards and no actions in that hand, and is dealt in from the
+  next one, whatever their position (no waiting for the big blind).
+- **Sitting out:** **Sit out** stops you being dealt in from the next hand; a hand you're already in plays out
+  normally. **I'm back** deals you in again. The server also sits out anyone who is disconnected when a hand is
+  dealt (shown as "Sitting out (disconnected)") and deals them back in automatically when they reconnect.
+- **Leaving:** **Leave table** (with a confirmation) frees your seat at once between hands. During a hand your
+  committed chips stay in the pot, you're checked when that is free and folded otherwise, and you leave when the
+  hand ends (an all-in player can still win). Your closing chips are recorded and count in the results. You can
+  still open the results and hand history afterwards, but not play again from that seat; a departed player's name
+  can't be reused at that table. The host can't leave; they end the session instead.
+- **Dealer and blinds:** the button moves clockwise from its last seat to the next seat being dealt in, skipping
+  empty, sitting-out, leaving and zero-chip seats; the blinds follow the same rule (no dead button).
+- **Rebuys (optional, off by default):** when creating a table the host chooses **Allow rebuys** (hover the ⓘ for
+  an explanation); it can't be changed afterwards, and the join page shows "rebuys allowed" or "no rebuys". With
+  rebuys off, no rebuy controls are shown, the server refuses requests, and a player who runs out of chips can't play
+  again that session. With rebuys on, any player can ask for a positive whole number of chips (default: the starting stack). Only the host
+  sees requests and can **Approve** or **Decline** each one, once: a repeated approval is rejected, and each applied
+  rebuy is stored once under its request id. Approved chips are added immediately between hands, otherwise when the
+  current hand ends, so they never change a hand in progress. A player with no chips needs a rebuy to play again.
+  Unanswered or not-yet-applied rebuys lapse if the session ends.
+- **Host controls:** Start, **Pause after this hand** (or Pause between hands; **Cancel pause** before the hand
+  ends), Resume, and End after this hand / End session.
+- **Too few players:** when fewer than two players can be dealt in (sitting in, with chips), the table waits and
+  says so instead of ending; a return, a new player, or (if allowed) a rebuy restarts dealing. Only the host ends a session.
+- **Results and history:** session totals list every player, including those who left (marked "left", with what
+  they left with). Net = closing chips − initial allocation − rebuys, and the totals always sum to zero. Final results
+  are recorded once when the session ends. **Hand history** (`/t/<table>/history`) shows every saved hand with its
+  board, actions, pots and only the cards that were shown at showdown. It needs a seat cookie for that table (current
+  or departed), not just the invite link, and survives restarts.
+
 ## Phase 1 behavior and decisions
 
 - **Authority and privacy:** clients send intents only. Every payload is built by
@@ -124,10 +160,10 @@ shown). It is never public: listing and deleting need an admin session (`401` ot
   SHA-256 hash is stored. Opening the seat elsewhere revokes the previous connection. Losing the cookie
   means the seat cannot be reclaimed (by design for the MVP).
 - **Button and blinds (decided):** simple moving button. The first hand's button is the lowest
-  occupied seat (the host); afterwards it moves to the next seat with chips. With 3+ players the next two funded
+  seat dealt in (the host); afterwards it moves to the next seat being dealt in. With 3+ players the next two such
   seats post the small and big blind; heads-up (including when a table shrinks to two), the button posts the small
   blind, acts first preflop and last postflop. There is no dead button, so a player may occasionally skip a blind
-  when someone busts.
+  when someone busts, sits out or leaves.
 - **Turn order:** preflop starts left of the big blind, later streets left of the button; folded and all-in
   players are skipped.
 - **Raises:** a raise is a total ("raise to"). The minimum raise repeats the last full raise increment (at least
@@ -149,15 +185,15 @@ shown). It is never public: listing and deleting need an admin session (`401` ot
   mucked: the server never sends those cards to anyone else, and the table and history just say they mucked. The setting
   is per player, private (others never see it), saved with the table, and can be changed at any time. Folded hands and
   the winner of an uncontested pot are never revealed. Each player can still see their own cards from the last hand.
-- **Disconnects:** when a participant (anyone with chips or cards in the current hand) disconnects, the table
-  pauses and shows who it is waiting for. Play resumes automatically as soon as every participant is connected
-  again. Busted players can leave without pausing the game. There is no turn timer yet (phase 4), so a player who
-  never returns leaves the table paused.
+- **Disconnects:** when a player still contesting the current hand disconnects, the table pauses and shows who it
+  is waiting for. Play resumes automatically as soon as every such player is connected again. Between hands nobody
+  is waited for: a disconnected player is sat out at the next deal (see Session management). There is no turn timer
+  yet (phase 4), so a player who never returns mid-hand leaves the table paused.
 - **Restart:** unfinished games load into a "restored after restart" pause; the host resumes.
-  Older engine snapshots are upgraded explicitly (phase 1 schema 1 → 2); unknown versions fail safely instead of
+  Older engine snapshots are upgraded explicitly (schema 1 → 2 → 3); unknown versions fail safely instead of
   being replaced. Phase 1 tables keep their two seats; new tables have nine.
-- **Session end:** the host can end immediately between hands or after the current hand; the session also
-  ends when a player has no chips. Final results (initial allocation, closing stack, net) must sum to zero.
+- **Session end:** the host can end immediately between hands or after the current hand. Final results (initial
+  allocation, rebuys, closing stack, net) must sum to zero.
 - **Hand evaluator:** application-owned (`src/engine/evaluator.ts`) and covered by fixtures, rather than
   adopting `poker-utils` before its validation. It is isolated behind a small interface so it can be swapped.
 - **Animation and sound:** cards slide from the centre of the table face-down and flip when they may be seen.
@@ -182,15 +218,15 @@ shown). It is never public: listing and deleting need an admin session (`401` ot
   type. When a new hand starts, earlier hands collapse to a one-line summary (click to reopen). It keeps the last 30
   hands and follows the newest line unless you have scrolled up to read. Observers are read-only, never receive hole-card
   faces (not even at showdown; the server strips reveals and mucks), do not affect pausing, and are limited to 50 per
-  table. Because the id is shared, anyone with the observer link could also join
-  while the table is still waiting for players.
+  table. Because the id is shared, anyone with the observer link could also take an open seat while the session
+  is running.
 - **Table numbers:** each new table gets a random six-digit number (100000–999999, chosen with a secure random
   generator), so links look like `/t/483920` and `/observe/483920`. Numbers are unique among the tables the server
   still keeps; a clash with an existing table is retried, and if no free number is found after 25 tries creating the
   table fails with "No table numbers are available right now". Tables created before this change keep their long
   invite links, which still work. Internal ids and seat credentials are unchanged.
-  Six-digit numbers are guessable: anyone who guesses one can watch that table or take a seat while it is still
-  waiting for players. Cards, seats and results stay protected, and the per-address request limit slows guessing.
+  Six-digit numbers are guessable: anyone who guesses one can watch that table or take an open seat while the
+  session is running. Cards, seats and results stay protected, and the per-address request limit slows guessing.
 - **Completed-table cleanup:** a table that has **ended** is deleted, with all its players, commands, hands, awards
   and session results, 24 hours after it ended (purged at exactly 24 hours). The server checks at startup and then
   hourly. Waiting, running and paused tables are never purged, however old. After cleanup the table's links and results
@@ -201,5 +237,5 @@ shown). It is never public: listing and deleting need an admin session (`401` ot
 
 ### Intentional limits (see PLAN.md)
 
-Everyone sits down before the host starts (no joining mid-session); no rebuys, sit-out, seat replacement, turn
-timers, or detailed history browser. Disconnects still pause the table until the player returns.
+Blinds stay fixed for the session; no host transfer, cross-device seat recovery, public history, or CSV export;
+no turn timers yet (phase 4), so a disconnect mid-hand still pauses the table until the player returns.

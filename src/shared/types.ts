@@ -8,7 +8,7 @@ export type Street = 'preflop' | 'flop' | 'turn' | 'river';
 
 export type TableStatus = 'waiting' | 'running' | 'paused' | 'ended';
 
-export type PauseReason = 'disconnect' | 'restart';
+export type PauseReason = 'disconnect' | 'restart' | 'host';
 
 export type PlayerActionType = 'fold' | 'check' | 'call' | 'raise' | 'allIn';
 
@@ -18,13 +18,21 @@ export interface PlayerAction {
   amount?: number;
 }
 
-export type HostActionType = 'start' | 'resume' | 'endAfterHand';
+export type HostActionType = 'start' | 'resume' | 'endAfterHand' | 'pauseAfterHand';
+
+/** Seat lifecycle: sit out from the next hand, come back, or leave the table for good. */
+export type SeatActionType = 'sitOut' | 'return' | 'leave';
 
 export type CommandPayload =
   | { kind: 'player'; action: PlayerAction }
   | { kind: 'host'; action: HostActionType }
   /** Show your hole cards at showdown (true), or only when you win a pot (false). */
-  | { kind: 'preference'; showCards: boolean };
+  | { kind: 'preference'; showCards: boolean }
+  | { kind: 'seat'; action: SeatActionType }
+  /** Ask the host for more chips; `amount: null` withdraws an unanswered request. */
+  | { kind: 'rebuy'; amount: number | null }
+  /** Host only: approve or decline a rebuy request. */
+  | { kind: 'rebuyDecision'; requestId: string; approve: boolean };
 
 export interface CommandRequest {
   commandId: string;
@@ -45,6 +53,8 @@ export interface TableSettings {
   startingStack: number;
   smallBlind: number;
   bigBlind: number;
+  /** Players may request rebuys for the host to approve. Chosen at creation; absent or false = no rebuys. */
+  allowRebuys?: boolean;
 }
 
 export interface PublicActionRecord {
@@ -120,6 +130,23 @@ export interface SeatView {
   holeCards: Card[] | null;
   /** True when the seat holds cards that are hidden from this viewer. */
   hasHiddenCards: boolean;
+  /** Not dealt in until they return; `disconnected` means the server sat them out and returns them on reconnect. */
+  sittingOut: 'player' | 'disconnected' | null;
+  /** Leaving after the current hand (their turns are checked or folded automatically). */
+  leaving: boolean;
+  /** Seated during a hand they were not dealt into; plays from the next hand. */
+  joinsNextHand: boolean;
+  /** Chips of an unanswered or approved-but-not-yet-applied rebuy. */
+  rebuyPending: { amount: number; approved: boolean } | null;
+}
+
+/** A rebuy request awaiting the host's decision. */
+export interface RebuyRequestView {
+  id: string;
+  playerId: string;
+  name: string;
+  amount: number;
+  requestedAt: string;
 }
 
 export interface HandView {
@@ -157,6 +184,12 @@ export interface PlayerView {
   lastHandOwnCards: Card[] | null;
   handsCompleted: number;
   notice: string | null;
+  /** The host asked to pause once the current hand ends. */
+  pauseRequested: boolean;
+  /** Running, but fewer than two players can be dealt in (sitting in with chips). */
+  waitingForPlayers: boolean;
+  /** For the host: every unanswered rebuy request. For others: only their own. Empty for observers. */
+  rebuyRequests: RebuyRequestView[];
 }
 
 export interface SessionResultRow {
@@ -167,6 +200,8 @@ export interface SessionResultRow {
   rebuys: number;
   closingStack: number;
   netResult: number;
+  /** The player left before the session ended; closingStack is what they left with. */
+  left: boolean;
 }
 
 export interface ResultsResponse {
@@ -209,6 +244,8 @@ export interface TableInfoResponse {
   maxSeats: number;
   joinable: boolean;
   seated: boolean;
+  /** This browser's seat left the table; its holder may still view results and history. */
+  left: boolean;
   message: string | null;
 }
 

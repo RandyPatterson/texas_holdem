@@ -5,9 +5,10 @@ import { io, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createAppServer, type AppServer } from '../src/server/app';
 import { backupDatabase, restoreDatabase } from '../src/server/backup';
-import { openDatabase } from '../src/server/db';
+import Database from 'better-sqlite3';
+import { MIGRATIONS, openDatabase } from '../src/server/db';
 import { TableService } from '../src/server/tableService';
-import type { AdminTableSummary, AdminTablesResponse, CommandPayload, CommandResult, PlayerView, ResultsResponse } from '../src/shared/types';
+import type { AdminTableSummary, AdminTablesResponse, CommandPayload, CommandResult, PlayerView, ResultsResponse, TableSettings } from '../src/shared/types';
 
 let dir: string;
 let dbPath: string;
@@ -74,7 +75,7 @@ async function adminLogin(base: string): Promise<string> {
   return cookieFrom(res);
 }
 
-async function setupTable(base: string, settings = { startingStack: 1000, smallBlind: 10, bigBlind: 20 }) {
+async function setupTable(base: string, settings: TableSettings = { startingStack: 1000, smallBlind: 10, bigBlind: 20 }) {
   const admin = await adminLogin(base);
   const created = await post(base, '/api/tables', { hostName: 'Hosty', ...settings }, admin);
   expect(created.status).toBe(201);
@@ -150,7 +151,7 @@ const player = (type: 'fold' | 'check' | 'call' | 'raise' | 'allIn', amount?: nu
   kind: 'player',
   action: { type, ...(amount !== undefined ? { amount } : {}) },
 });
-const host = (action: 'start' | 'resume' | 'endAfterHand'): CommandPayload => ({ kind: 'host', action });
+const host = (action: 'start' | 'resume' | 'endAfterHand' | 'pauseAfterHand'): CommandPayload => ({ kind: 'host', action });
 
 /** Whoever is to act checks or calls until the hand completes. */
 async function checkDown(a: Client, b: Client, handNumber: number) {
@@ -585,11 +586,9 @@ describe('busted players', () => {
     service.disconnect(tableId, ids[busted], conns[busted]);
     expect(service.viewFor(tableId, ids[0]).status).toBe('running');
 
-    // A funded player's disconnect still pauses, and reconnecting resumes without the busted player.
+    // Between hands nobody pauses the table, funded or not: they are sat out at the next deal instead.
     const funded = [0, 1, 2].find((i) => i !== busted)!;
     service.disconnect(tableId, ids[funded], conns[funded]);
-    expect(service.viewFor(tableId, ids[0])).toMatchObject({ status: 'paused', pauseReason: 'disconnect' });
-    service.connect(tableId, ids[funded], { emit: () => {}, disconnect: () => {} });
     expect(service.viewFor(tableId, ids[0])).toMatchObject({ status: 'running', notice: null });
     service.close();
     db.close();
@@ -1005,5 +1004,156 @@ describe('admin table management', () => {
     expect(await row(base, admin, inviteId)).toBeDefined();
     const h = await connect(base, inviteId, hostCookie);
     expect(h.latest().status).toBe('waiting');
+  });
+});
+
+describe('friends session over sockets', () => {
+  const buyInRows = (server: AppServer) =>
+    server.db.prepare("SELECT player_id AS playerId, amount, request_id AS requestId FROM buy_ins WHERE kind = 'rebuy'").all();
+  async function playUntilEnded(h: Client, g: Client) {
+    for (let i = 0; i < 10 && h.latest().status !== 'ended'; i++) {
+      const hand = h.latest().hand;
+      if (hand) await checkDown(h, g, hand.handNumber);
+      else await new Promise((r) => setTimeout(r, 20));
+    }
+    return h.waitFor((v) => v.status === 'ended');
+  }
+
+  it('joins mid-hand, rebuys once, leaves with its balance, ends, and keeps private history after restart', async () => {
+    const { base, server } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base, { startingStack: 1000, smallBlind: 10, bigBlind: 20, allowRebuys: true });
+    const h = await connect(base, inviteId, hostCookie);
+    const g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    await h.waitFor((v) => !!v.hand);
+
+    // A third player joins during hand 1: seated, but no cards and no actions until hand 2.
+    const joined = await post(base, `/api/tables/${inviteId}/join`, { name: 'Late' });
+    expect(joined.status).toBe(201);
+    const lateCookie = cookieFrom(joined);
+    const l = await connect(base, inviteId, lateCookie);
+    const lateView = l.latest();
+    expect(lateView.seats[lateView.youSeat]).toMatchObject({ inHand: false, holeCards: null, joinsNextHand: true });
+    expect(lateView.legalActions).toBeNull();
+
+    // The guest asks for a rebuy mid-hand; only the host can approve, and only once.
+    expect(await g.send({ kind: 'rebuy', amount: 300 })).toMatchObject({ ok: true });
+    const request = (await h.waitFor((v) => v.rebuyRequests.length === 1)).rebuyRequests[0];
+    const approve: CommandPayload = { kind: 'rebuyDecision', requestId: request.id, approve: true };
+    expect(await g.send(approve)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await h.send(approve, { commandId: 'approve-rebuy-once' })).toMatchObject({ ok: true });
+    expect(await h.send(approve, { commandId: 'approve-rebuy-once' })).toMatchObject({ ok: true, duplicate: true });
+    expect(await h.send(approve)).toMatchObject({ ok: false, code: 'illegal' });
+    const guestSeat = g.latest().youSeat;
+    expect(g.latest().seats[guestSeat]).toMatchObject({ totalBuyIn: 1000, rebuyPending: { amount: 300, approved: true } });
+    expect(buyInRows(server)).toEqual([]); // nothing applied during the hand
+
+    await checkDown(h, g, 1);
+    const afterHand1 = await g.waitFor((v) => v.handsCompleted === 1 && v.seats[guestSeat]!.totalBuyIn === 1300);
+    expect(afterHand1.seats[guestSeat]!.rebuyPending).toBeNull();
+    expect(buyInRows(server)).toEqual([{ playerId: afterHand1.seats[guestSeat]!.playerId, amount: 300, requestId: request.id }]);
+
+    // Hand 2 deals the late joiner in; they leave during it and are removed when it ends.
+    const hand2 = await l.waitFor((v) => v.hand?.handNumber === 2);
+    const lateCards = hand2.seats[hand2.youSeat]!.holeCards!;
+    expect(lateCards).toHaveLength(2);
+    const leftEvent = new Promise<void>((resolve) => l.socket.once('left', () => resolve()));
+    expect(await l.send({ kind: 'seat', action: 'leave' })).toMatchObject({ ok: true });
+    await checkDown(h, g, 2);
+    await leftEvent;
+    await expect(connect(base, inviteId, lateCookie)).rejects.toThrow(/left-table/);
+    const lateInfo = await (await fetch(`${base}/api/tables/${inviteId}`, { headers: { cookie: lateCookie } })).json();
+    expect(lateInfo).toMatchObject({ seated: false, left: true, joinable: false });
+
+    await h.send(host('endAfterHand'));
+    await playUntilEnded(h, g);
+    const results = async (cookie: string, url = base) =>
+      (await (await fetch(`${url}/api/tables/${inviteId}/results`, { headers: { cookie } })).json()) as ResultsResponse;
+    const final = await results(lateCookie);
+    expect(final.final).toBe(true);
+    expect(final.totals).toHaveLength(3);
+    expect(final.totals.reduce((sum, t) => sum + t.netResult, 0)).toBe(0);
+    expect(final.totals.find((t) => t.name === 'Late')).toMatchObject({ left: true, initialAllocation: 1000, rebuys: 0 });
+    expect(final.totals.find((t) => t.name === 'Guest')).toMatchObject({ left: false, rebuys: 300 });
+    expect((server.db.prepare('SELECT COUNT(*) AS n FROM session_results').get() as { n: number }).n).toBe(3);
+
+    // After a restart the departed player can still read the history, which shows only permitted cards.
+    for (const s of sockets.splice(0)) s.disconnect();
+    await stop(server);
+    const restarted = await start(dbPath);
+    const history = await results(lateCookie, restarted.base);
+    expect(history.final).toBe(true);
+    const hand2Summary = history.hands.find((x) => x.handNumber === 2)!;
+    if (!hand2Summary.reveals.some((r) => r.name === 'Late')) {
+      const hand2Private = JSON.stringify({ ...hand2Summary, board: [] });
+      for (const card of lateCards) expect(hand2Private).not.toContain(`"${card}"`);
+    }
+    expect((await fetch(`${restarted.base}/api/tables/${inviteId}/results`)).status).toBe(403);
+  });
+
+  it('creates tables without rebuys unless the host turns them on', async () => {
+    const { base } = await start();
+    const { inviteId, guestCookie } = await setupTable(base);
+    const info = await (await fetch(`${base}/api/tables/${inviteId}`)).json();
+    expect(info.settings.allowRebuys).toBe(false);
+    const g = await connect(base, inviteId, guestCookie);
+    expect(await g.send({ kind: 'rebuy', amount: 100 })).toMatchObject({ ok: false, code: 'illegal', error: expect.stringMatching(/not allowed/) });
+    const admin = await adminLogin(base);
+    const bad = await post(base, '/api/tables', { hostName: 'X', startingStack: 100, smallBlind: 1, bigBlind: 2, allowRebuys: 'yes' }, admin);
+    expect(bad.status).toBe(400);
+  });
+
+  it('pauses after the hand on the host\'s request and deals again only after resume', async () => {
+    const { base } = await start();
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base);
+    const h = await connect(base, inviteId, hostCookie);
+    const g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    await h.waitFor((v) => !!v.hand);
+    expect(await g.send(host('pauseAfterHand'))).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await h.send(host('pauseAfterHand'))).toMatchObject({ ok: true });
+    expect((await g.waitFor((v) => v.pauseRequested)).notice).toMatch(/pause the game after this hand/);
+    await checkDown(h, g, 1);
+    const paused = await g.waitFor((v) => v.status === 'paused');
+    expect(paused).toMatchObject({ pauseReason: 'host', hand: null });
+    await new Promise((r) => setTimeout(r, 120)); // longer than the next-hand delay
+    expect(g.latest().hand).toBeNull();
+    expect(await h.send(host('resume'))).toMatchObject({ ok: true });
+    expect((await g.waitFor((v) => v.hand?.handNumber === 2)).status).toBe('running');
+  });
+
+  it('upgrades a phase 2 database, keeping rows and letting a freed seat be reused', () => {
+    const file = path.join(dir, 'old.sqlite');
+    const raw = new Database(file);
+    raw.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+    raw.exec(MIGRATIONS[0].sql);
+    raw.prepare('INSERT INTO schema_migrations VALUES (1, ?)').run('2026-01-01T00:00:00.000Z');
+    raw.prepare(
+      `INSERT INTO game_tables (id, invite_id, status, starting_stack, small_blind, big_blind, host_player_id, state_version,
+         engine_schema_version, state_json, created_at, updated_at) VALUES ('t1', '123456', 'running', 1000, 5, 10, 'p1', 1, 2, '{}', 'x', 'x')`,
+    ).run();
+    raw.prepare(
+      `INSERT INTO players (id, table_id, seat, display_name, name_key, credential_hash, is_host, stack, created_at)
+       VALUES ('p1', 't1', 0, 'Ann', 'ann', 'h1', 1, 1000, 'x'), ('p2', 't1', 1, 'Bob', 'bob', 'h2', 0, 1000, 'x')`,
+    ).run();
+    raw.prepare("INSERT INTO buy_ins (table_id, player_id, kind, amount, created_at) VALUES ('t1', 'p2', 'initial', 1000, 'x')").run();
+    raw.close();
+
+    const db = openDatabase(file);
+    expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(db.prepare('SELECT id, seat, left_at AS leftAt FROM players ORDER BY id').all()).toEqual([
+      { id: 'p1', seat: 0, leftAt: null },
+      { id: 'p2', seat: 1, leftAt: null },
+    ]);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    const insert = db.prepare(
+      `INSERT INTO players (id, table_id, seat, display_name, name_key, credential_hash, is_host, stack, created_at)
+       VALUES (?, 't1', 1, ?, ?, ?, 0, 1000, 'x')`,
+    );
+    expect(() => insert.run('p3', 'Cy', 'cy', 'h3')).toThrow(/UNIQUE/); // seat 1 is still taken
+    db.prepare("UPDATE players SET left_at = 'x' WHERE id = 'p2'").run();
+    insert.run('p3', 'Cy', 'cy', 'h3');
+    db.close();
   });
 });

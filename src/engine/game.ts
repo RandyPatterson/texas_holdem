@@ -16,7 +16,10 @@ import { assertValidDeck } from './cards';
 import { compareRanks, evaluateHand, type HandRank } from './evaluator';
 
 /** Bump when the persisted TableState shape changes; add an upgrade step in upgradeState. */
-export const ENGINE_SCHEMA_VERSION = 2;
+export const ENGINE_SCHEMA_VERSION = 3;
+
+/** Largest stack any seat may hold, so rebuys cannot overflow safe integers. */
+export const MAX_STACK = 1_000_000_000;
 
 export type EngineErrorCode = 'illegal' | 'forbidden' | 'invalid';
 
@@ -36,6 +39,35 @@ export interface SeatState {
   totalBuyIn: number;
   /** Show hole cards at showdown; when false they are shown only if this player wins a pot. Default true. */
   showCards?: boolean;
+  /** Not dealt in. 'disconnected' was set by the server and is cleared when they reconnect. */
+  sittingOut?: 'player' | 'disconnected' | null;
+  /** Leaving once the current hand ends; their turns are checked or folded automatically. */
+  leaving?: boolean;
+}
+
+export type RebuyStatus = 'requested' | 'approved' | 'applied' | 'declined' | 'cancelled';
+
+/** Append-only rebuy ledger entry. Chips move only when an approved entry is applied between hands. */
+export interface RebuyEntry {
+  id: string;
+  playerId: string;
+  name: string;
+  amount: number;
+  status: RebuyStatus;
+  requestedAt: string;
+  decidedAt?: string;
+  approvedBy?: string;
+  appliedAt?: string;
+}
+
+/** A player who left; their closing stack stays part of the session results. */
+export interface DepartedPlayer {
+  playerId: string;
+  name: string;
+  seat: number;
+  closingStack: number;
+  totalBuyIn: number;
+  leftAt: string;
 }
 
 export interface HandPlayer {
@@ -85,6 +117,10 @@ export interface TableState {
   lastHand: HandSummary | null;
   /** Each player's own cards from the last completed hand; cleared at the next deal. */
   lastHandHoleCards: Record<string, Card[]> | null;
+  /** The host asked to pause once the current hand ends. */
+  pauseRequested: boolean;
+  rebuys: RebuyEntry[];
+  departed: DepartedPlayer[];
 }
 
 export interface PlayerIdentity {
@@ -104,6 +140,14 @@ export function upgradeState(raw: unknown, fromVersion: number): TableState {
     state.engineSchemaVersion = 2;
     fromVersion = 2;
   }
+  if (fromVersion === 2) {
+    // v3 adds the seat lifecycle (sitting out, leaving), host pause requests, and rebuys.
+    state.pauseRequested = false;
+    state.rebuys = [];
+    state.departed = [];
+    state.engineSchemaVersion = 3;
+    fromVersion = 3;
+  }
   if (fromVersion !== ENGINE_SCHEMA_VERSION) {
     throw new Error(`Saved game uses engine schema ${fromVersion}; this server supports ${ENGINE_SCHEMA_VERSION}`);
   }
@@ -111,14 +155,22 @@ export function upgradeState(raw: unknown, fromVersion: number): TableState {
 }
 
 export function validateSettings(settings: TableSettings): void {
-  const { startingStack, smallBlind, bigBlind } = settings;
-  for (const [name, value] of Object.entries(settings)) {
+  const { startingStack, smallBlind, bigBlind, allowRebuys } = settings;
+  for (const [name, value] of Object.entries({ startingStack, smallBlind, bigBlind })) {
     if (!Number.isSafeInteger(value) || value <= 0) {
       throw new EngineError('invalid', `${name} must be a positive integer`);
     }
   }
+  if (allowRebuys !== undefined && typeof allowRebuys !== 'boolean') {
+    throw new EngineError('invalid', 'allowRebuys must be true or false');
+  }
   if (smallBlind >= bigBlind) throw new EngineError('invalid', 'Small blind must be less than big blind');
-  if (startingStack > 1_000_000_000) throw new EngineError('invalid', 'Starting stack is too large');
+  if (startingStack > MAX_STACK) throw new EngineError('invalid', 'Starting stack is too large');
+}
+
+/** Rebuys are off unless the host turned them on when creating the table. */
+export function rebuysAllowed(state: TableState): boolean {
+  return state.settings.allowRebuys === true;
 }
 
 export function createTable(tableId: string, settings: TableSettings, host: PlayerIdentity): TableState {
@@ -147,17 +199,23 @@ export function createTable(tableId: string, settings: TableSettings, host: Play
     hand: null,
     lastHand: null,
     lastHandHoleCards: null,
+    pauseRequested: false,
+    rebuys: [],
+    departed: [],
   };
 }
 
+/** Seat a new player. Mid-session joiners wait for the next hand: they are not part of one in progress. */
 export function addPlayer(state: TableState, player: PlayerIdentity): { state: TableState; seat: number } {
   if (state.status === 'ended') throw new EngineError('illegal', 'This table has ended');
-  if (state.status !== 'waiting') throw new EngineError('illegal', 'This game has already started');
   const next = clone(state);
   const seat = next.seats.findIndex((s) => s === null);
   if (seat < 0) throw new EngineError('illegal', 'This table is full');
   const key = player.name.toLocaleLowerCase();
-  if (next.seats.some((s) => s && s.name.toLocaleLowerCase() === key)) {
+  if (
+    next.seats.some((s) => s && s.name.toLocaleLowerCase() === key) ||
+    next.departed.some((d) => d.name.toLocaleLowerCase() === key)
+  ) {
     throw new EngineError('invalid', 'That display name is already taken at this table');
   }
   next.seats[seat] = {
@@ -171,8 +229,18 @@ export function addPlayer(state: TableState, player: PlayerIdentity): { state: T
   return { state: next, seat };
 }
 
-function fundedSeats(state: TableState): SeatState[] {
-  return state.seats.filter((s): s is SeatState => !!s && s.stack > 0);
+function isEligible(s: SeatState | null): s is SeatState {
+  return !!s && s.stack > 0 && !s.sittingOut && !s.leaving;
+}
+
+/** Seats that will be dealt into the next hand: chips behind, sitting in, not leaving. */
+function eligibleSeats(state: TableState): SeatState[] {
+  return state.seats.filter(isEligible);
+}
+
+/** True when a running table has no hand and at least two players can be dealt in. */
+export function canDealNextHand(state: TableState): boolean {
+  return state.status === 'running' && !state.hand && eligibleSeats(state).length >= 2;
 }
 
 function requireHost(state: TableState, actorId: string): void {
@@ -183,11 +251,11 @@ export function seatOf(state: TableState, playerId: string): SeatState | undefin
   return state.seats.find((s): s is SeatState => !!s && s.playerId === playerId);
 }
 
-/** Host starts play. Requires two funded players. */
+/** Host starts play. Requires two players who can be dealt in. */
 export function startSession(state: TableState, actorId: string, deck: Card[], now: string): TableState {
   requireHost(state, actorId);
   if (state.status !== 'waiting') throw new EngineError('illegal', 'The game has already started');
-  if (fundedSeats(state).length < 2) throw new EngineError('illegal', 'Two players are needed to start');
+  if (eligibleSeats(state).length < 2) throw new EngineError('illegal', 'Two connected players with chips are needed to start');
   const next = clone(state);
   next.status = 'running';
   return dealHand(next, deck, now);
@@ -197,6 +265,7 @@ export function startSession(state: TableState, actorId: string, deck: Card[], n
 export function startNextHand(state: TableState, deck: Card[], now: string): TableState {
   if (state.status !== 'running') throw new EngineError('illegal', 'The game is not running');
   if (state.hand) throw new EngineError('illegal', 'A hand is already in progress');
+  if (eligibleSeats(state).length < 2) throw new EngineError('illegal', 'Waiting for two players who can play');
   return dealHand(clone(state), deck, now);
 }
 
@@ -258,13 +327,14 @@ function record(
 
 function dealHand(state: TableState, deck: Card[], now: string): TableState {
   assertValidDeck(deck);
-  const funded = fundedSeats(state);
-  if (funded.length < 2) throw new EngineError('illegal', 'Two funded players are needed');
+  const funded = eligibleSeats(state);
+  if (funded.length < 2) throw new EngineError('illegal', 'Two players who can play are needed');
   const seatCount = state.seats.length;
-  const isFunded = (seat: number) => (state.seats[seat]?.stack ?? 0) > 0;
+  const isFunded = (seat: number) => isEligible(state.seats[seat]);
 
-  // Moving button: the first hand uses the lowest funded seat; afterwards the
-  // button moves clockwise to the next funded seat.
+  // Moving button over the seats dealt in: the first hand uses the lowest such seat;
+  // afterwards the button moves clockwise from its last seat (even if that seat has since
+  // emptied or sat out) to the next seat dealt in. No dead button.
   const buttonSeat =
     state.buttonSeat === null ? funded[0].seat : (nextSeat(seatCount, state.buttonSeat, isFunded) as number);
 
@@ -364,6 +434,12 @@ function advance(state: TableState, now: string): TableState {
   });
   if (next !== null) {
     hand.toActSeat = next;
+    if (tableSeat(state, next).leaving) {
+      // A player who is leaving keeps their committed chips in the pot and acts by the
+      // rules: check when that is free, otherwise fold.
+      actForLeaver(state, hand, next);
+      return advance(state, now);
+    }
     return state;
   }
 
@@ -380,6 +456,27 @@ function advance(state: TableState, now: string): TableState {
   }
   // Postflop action starts left of the button.
   hand.toActSeat = hand.buttonSeat;
+  return advance(state, now);
+}
+
+function actForLeaver(state: TableState, hand: HandState, seat: number): void {
+  const player = handPlayer(hand, seat);
+  if (player.streetBet >= hand.currentBet) {
+    record(state, hand, seat, 'check', 0);
+  } else {
+    player.folded = true;
+    record(state, hand, seat, 'fold', 0);
+  }
+  player.actedThisStreet = true;
+  player.actedBetLevel = hand.currentBet;
+}
+
+/** If it is a leaving player's turn on a running table, act for them and move play on. */
+function actForLeaverOnTurn(state: TableState, now: string): TableState {
+  const hand = state.hand;
+  if (state.status !== 'running' || !hand || hand.toActSeat === null) return state;
+  if (!tableSeat(state, hand.toActSeat).leaving) return state;
+  actForLeaver(state, hand, hand.toActSeat);
   return advance(state, now);
 }
 
@@ -638,11 +735,71 @@ function settle(state: TableState, now: string): TableState {
   // Erase the private deck/hole-card snapshot from the active state.
   state.hand = null;
 
-  if (state.endRequested || fundedSeats(state).length < 2) {
-    state.status = 'ended';
-    state.pauseReason = null;
+  // Between hands: players who asked to leave go now, with whatever they finished with.
+  for (const s of state.seats) if (s?.leaving) removeSeat(state, s, now);
+
+  if (state.endRequested) {
+    endSession(state, now);
+  } else {
+    applyApprovedRebuys(state, now);
+    if (state.pauseRequested) {
+      state.status = 'paused';
+      state.pauseReason = 'host';
+      state.pauseRequested = false;
+    }
   }
+  // With fewer than two players able to play the table stays running and simply waits
+  // (rebuys, returns, or new joiners); only the host ends a session.
   return state;
+}
+
+/** Take a player off the table, keeping their closing stack for the session results. */
+function removeSeat(state: TableState, seat: SeatState, now: string): void {
+  state.departed.push({
+    playerId: seat.playerId,
+    name: seat.name,
+    seat: seat.seat,
+    closingStack: seat.stack,
+    totalBuyIn: seat.totalBuyIn,
+    leftAt: now,
+  });
+  for (const r of state.rebuys) {
+    if (r.playerId === seat.playerId && (r.status === 'requested' || r.status === 'approved')) {
+      r.status = 'cancelled';
+      r.decidedAt = now;
+    }
+  }
+  state.seats[seat.seat] = null;
+}
+
+function endSession(state: TableState, now: string): void {
+  state.status = 'ended';
+  state.pauseReason = null;
+  state.pauseRequested = false;
+  // Chips never reached the table, so open rebuys simply lapse.
+  for (const r of state.rebuys) {
+    if (r.status === 'requested' || r.status === 'approved') {
+      r.status = 'cancelled';
+      r.decidedAt = now;
+    }
+  }
+}
+
+/** Approved rebuys become chips only between hands. */
+function applyApprovedRebuys(state: TableState, now: string): void {
+  if (state.hand || state.status === 'ended') return;
+  for (const r of state.rebuys) {
+    if (r.status !== 'approved') continue;
+    const seat = seatOf(state, r.playerId);
+    if (!seat) {
+      r.status = 'cancelled';
+      continue;
+    }
+    seat.stack += r.amount;
+    seat.totalBuyIn += r.amount;
+    r.status = 'applied';
+    r.appliedAt = now;
+  }
 }
 
 function potTotal(hand: HandState): number {
@@ -663,29 +820,41 @@ export function pauseTable(state: TableState, reason: PauseReason): TableState {
   return next;
 }
 
-export function resumeTable(state: TableState, actorId: string): TableState {
+export function resumeTable(state: TableState, actorId: string, now: string): TableState {
   requireHost(state, actorId);
+  if (state.status === 'running' && state.pauseRequested) {
+    // Resuming before the hand ends simply cancels the requested pause.
+    const next = clone(state);
+    next.pauseRequested = false;
+    return next;
+  }
   if (state.status !== 'paused') throw new EngineError('illegal', 'The game is not paused');
   const next = clone(state);
   next.status = 'running';
   next.pauseReason = null;
-  return next;
+  applyApprovedRebuys(next, now);
+  return actForLeaverOnTurn(next, now);
 }
 
-/** Resume a disconnect pause once every participant is back. Restart pauses still need the host. */
-export function resumeAfterReconnect(state: TableState): TableState {
+/** Resume a disconnect pause once every participant is back. Restart and host pauses still need the host. */
+export function resumeAfterReconnect(state: TableState, now: string): TableState {
   if (state.status !== 'paused' || state.pauseReason !== 'disconnect') return state;
   const next = clone(state);
   next.status = 'running';
   next.pauseReason = null;
-  return next;
+  return actForLeaverOnTurn(next, now);
 }
 
-/** Players whose connection matters for play: anyone with chips or cards in the current hand. */
+/**
+ * Players whose connection matters for play: those still contesting the current hand.
+ * Between hands nobody blocks play; disconnected players are sat out at the next deal.
+ */
 export function participantIds(state: TableState): string[] {
-  return state.seats
-    .filter((s): s is SeatState => !!s && (s.stack > 0 || !!state.hand?.players.some((p) => p.playerId === s.playerId)))
-    .map((s) => s.playerId);
+  const hand = state.hand;
+  if (!hand) return [];
+  return hand.players
+    .filter((p) => !p.folded && !tableSeat(state, p.seat).leaving)
+    .map((p) => p.playerId);
 }
 
 /** A player's showdown preference: show their cards, or show them only when they win a pot. */
@@ -700,15 +869,159 @@ export function setShowCards(state: TableState, playerId: string, showCards: boo
 }
 
 /** Host ends the session now if no hand is active, otherwise after the current hand. */
-export function requestEnd(state: TableState, actorId: string): TableState {
+export function requestEnd(state: TableState, actorId: string, now: string): TableState {
   requireHost(state, actorId);
   if (state.status === 'ended') throw new EngineError('illegal', 'The session has already ended');
   const next = clone(state);
   if (next.hand) {
     next.endRequested = true;
   } else {
-    next.status = 'ended';
-    next.pauseReason = null;
+    endSession(next, now);
+  }
+  return next;
+}
+
+/** Host pauses now if no hand is active, otherwise once the current hand ends. */
+export function requestPause(state: TableState, actorId: string): TableState {
+  requireHost(state, actorId);
+  if (state.status !== 'running') throw new EngineError('illegal', 'The game is not running');
+  if (state.pauseRequested) return state;
+  const next = clone(state);
+  if (next.hand) {
+    next.pauseRequested = true;
+  } else {
+    next.status = 'paused';
+    next.pauseReason = 'host';
+  }
+  return next;
+}
+
+function requireSeat(state: TableState, playerId: string): SeatState {
+  if (state.status === 'ended') throw new EngineError('illegal', 'The session has ended');
+  const seat = seatOf(state, playerId);
+  if (!seat) throw new EngineError('forbidden', 'You are not seated at this table');
+  return seat;
+}
+
+/** Stop being dealt in from the next hand. A hand in progress is played normally. */
+export function sitOut(state: TableState, playerId: string): TableState {
+  const seat = requireSeat(state, playerId);
+  if (seat.sittingOut === 'player') return state;
+  const next = clone(state);
+  seatOf(next, playerId)!.sittingOut = 'player';
+  return next;
+}
+
+/** Be dealt in again from the next hand (a player with no chips also needs a rebuy). */
+export function returnToPlay(state: TableState, playerId: string): TableState {
+  const seat = requireSeat(state, playerId);
+  if (!seat.sittingOut) return state;
+  const next = clone(state);
+  seatOf(next, playerId)!.sittingOut = null;
+  return next;
+}
+
+/**
+ * Leave the table. Between hands (or when not dealt in) the seat is freed at once. During a
+ * hand the player's committed chips stay in the pot: they are checked or folded on their
+ * turns and leave when the hand ends. The host cannot leave; they end the session instead.
+ */
+export function leaveTable(state: TableState, playerId: string, now: string): TableState {
+  const seat = requireSeat(state, playerId);
+  if (seat.isHost) throw new EngineError('illegal', 'The host cannot leave; end the session instead');
+  if (seat.leaving) return state;
+  const next = clone(state);
+  const nextSeatState = seatOf(next, playerId)!;
+  if (next.hand?.players.some((p) => p.playerId === playerId)) {
+    nextSeatState.leaving = true;
+    return actForLeaverOnTurn(next, now);
+  }
+  removeSeat(next, nextSeatState, now);
+  return next;
+}
+
+/** Sit out players the server cannot reach, so a deal never waits on someone who is not there. */
+export function sitOutDisconnected(state: TableState, connected: (playerId: string) => boolean): TableState {
+  const away = state.seats.filter((s): s is SeatState => isEligible(s) && !connected(s.playerId));
+  if (!away.length) return state;
+  const next = clone(state);
+  for (const s of away) next.seats[s.seat]!.sittingOut = 'disconnected';
+  return next;
+}
+
+/** A player the server sat out for being disconnected is dealt in again once they reconnect. */
+export function returnAfterReconnect(state: TableState, playerId: string): TableState {
+  const seat = seatOf(state, playerId);
+  if (!seat || seat.sittingOut !== 'disconnected' || state.status === 'ended') return state;
+  const next = clone(state);
+  seatOf(next, playerId)!.sittingOut = null;
+  return next;
+}
+
+function openRebuy(state: TableState, playerId: string): RebuyEntry | undefined {
+  return state.rebuys.find((r) => r.playerId === playerId && (r.status === 'requested' || r.status === 'approved'));
+}
+
+/** Ask for more chips. A new request replaces an unanswered one; chips arrive only after approval, between hands. */
+export function requestRebuy(state: TableState, playerId: string, amount: number, now: string): TableState {
+  const seat = requireSeat(state, playerId);
+  if (!rebuysAllowed(state)) throw new EngineError('illegal', 'Rebuys are not allowed at this table');
+  if (seat.leaving) throw new EngineError('illegal', 'You are leaving this table');
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new EngineError('invalid', 'Rebuy amount must be a positive whole number');
+  const committed = state.hand?.players.find((p) => p.playerId === playerId)?.contribution ?? 0;
+  if (seat.stack + committed + amount > MAX_STACK) throw new EngineError('invalid', 'That rebuy is too large');
+  const open = openRebuy(state, playerId);
+  if (open?.status === 'approved') throw new EngineError('illegal', 'Your approved rebuy is added after this hand');
+  const next = clone(state);
+  const existing = openRebuy(next, playerId);
+  if (existing) {
+    existing.amount = amount;
+    existing.requestedAt = now;
+  } else {
+    next.rebuys.push({
+      id: `r${next.rebuys.length + 1}`,
+      playerId,
+      name: seat.name,
+      amount,
+      status: 'requested',
+      requestedAt: now,
+    });
+  }
+  return next;
+}
+
+/** Withdraw an unanswered rebuy request. */
+export function cancelRebuy(state: TableState, playerId: string, now: string): TableState {
+  requireSeat(state, playerId);
+  const open = openRebuy(state, playerId);
+  if (!open) return state;
+  if (open.status !== 'requested') throw new EngineError('illegal', 'The host already approved it; it is added after this hand');
+  const next = clone(state);
+  const entry = openRebuy(next, playerId)!;
+  entry.status = 'cancelled';
+  entry.decidedAt = now;
+  return next;
+}
+
+/**
+ * Host approves or declines a request. Each request can be decided once, so a repeated
+ * approval cannot add chips twice. Approved chips are added at once between hands, otherwise
+ * when the current hand ends: they never change a hand in progress.
+ */
+export function decideRebuy(state: TableState, actorId: string, requestId: string, approve: boolean, now: string): TableState {
+  requireHost(state, actorId);
+  if (state.status === 'ended') throw new EngineError('illegal', 'The session has ended');
+  if (!rebuysAllowed(state)) throw new EngineError('illegal', 'Rebuys are not allowed at this table');
+  const entry = state.rebuys.find((r) => r.id === requestId);
+  if (!entry) throw new EngineError('invalid', 'No such rebuy request');
+  if (entry.status !== 'requested') throw new EngineError('illegal', `That rebuy request was already ${entry.status}`);
+  const next = clone(state);
+  const r = next.rebuys.find((x) => x.id === requestId)!;
+  r.status = approve ? 'approved' : 'declined';
+  r.decidedAt = now;
+  if (approve) {
+    r.approvedBy = actorId;
+    applyApprovedRebuys(next, now);
   }
   return next;
 }

@@ -206,8 +206,8 @@ export function createAppServer(options: Options): AppServer {
     if (!admins.validate(adminToken(req))) {
       throw new RequestError(401, 'Admin login required to create a table. Your session may have expired; please log in again.');
     }
-    const { hostName, startingStack, smallBlind, bigBlind } = req.body ?? {};
-    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind });
+    const { hostName, startingStack, smallBlind, bigBlind, allowRebuys } = req.body ?? {};
+    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind, allowRebuys });
     setSeatCookie(res, inviteId, credential);
     res.status(201).json({ inviteId });
   });
@@ -247,7 +247,7 @@ export function createAppServer(options: Options): AppServer {
   if (options.clientDir && fs.existsSync(options.clientDir)) {
     const clientDir = options.clientDir;
     app.use(express.static(clientDir, { index: false }));
-    app.get(['/', '/t/:invite', '/observe/:invite'], (_req, res) => res.sendFile(path.join(clientDir, 'index.html')));
+    app.get(['/', '/t/:invite', '/t/:invite/history', '/observe/:invite'], (_req, res) => res.sendFile(path.join(clientDir, 'index.html')));
   }
 
   const httpServer = http.createServer(app);
@@ -271,6 +271,7 @@ export function createAppServer(options: Options): AppServer {
     const credential = parseCookie(socket.request.headers.cookie ?? '')[seatCookieName(invite)];
     const seated = credential ? service.authenticate(invite, credential) : null;
     if (!seated) return next(new Error(service.tableIdFor(invite) ? 'not-seated' : 'invalid-table'));
+    if (seated.left) return next(new Error('left-table'));
     socket.data.tableId = seated.tableId;
     socket.data.playerId = seated.playerId;
     next();

@@ -3,15 +3,26 @@ import { shuffleDeck } from '../engine/cards';
 import {
   addPlayer,
   applyPlayerAction,
+  canDealNextHand,
+  cancelRebuy,
   createTable,
+  decideRebuy,
   ENGINE_SCHEMA_VERSION,
   EngineError,
+  leaveTable,
   pauseTable,
   participantIds,
   requestEnd,
+  requestPause,
+  requestRebuy,
   resumeAfterReconnect,
   resumeTable,
+  returnAfterReconnect,
+  returnToPlay,
+  seatOf,
   setShowCards,
+  sitOut,
+  sitOutDisconnected,
   startNextHand,
   startSession,
   upgradeState,
@@ -37,6 +48,8 @@ import type { DB } from './db';
 export interface Connection {
   emit(event: 'state', view: PlayerView): void;
   emit(event: 'superseded'): void;
+  /** The player left the table; their live view closes. */
+  emit(event: 'left'): void;
   disconnect(): void;
 }
 
@@ -61,6 +74,8 @@ export interface TableServiceOptions {
 interface Seated {
   tableId: string;
   playerId: string;
+  /** The player has left the table. */
+  left: boolean;
 }
 
 const MAX_OBSERVERS_PER_TABLE = 50;
@@ -68,7 +83,8 @@ const MAX_OBSERVERS_PER_TABLE = 50;
 export const MAX_TABLE_NUMBER_ATTEMPTS = 25;
 export const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const PLAYER_ACTIONS = new Set(['fold', 'check', 'call', 'raise', 'allIn']);
-const HOST_ACTIONS = new Set(['start', 'resume', 'endAfterHand']);
+const HOST_ACTIONS = new Set(['start', 'resume', 'endAfterHand', 'pauseAfterHand']);
+const SEAT_ACTIONS = new Set(['sitOut', 'return', 'leave']);
 
 export function normalizeName(raw: unknown): string {
   if (typeof raw !== 'string') throw new RequestError(400, 'Display name is required');
@@ -93,6 +109,19 @@ export function parseCommand(raw: unknown): CommandRequest | null {
   }
   if (p.kind === 'host' && typeof p.action === 'string' && HOST_ACTIONS.has(p.action)) {
     return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'host', action: p.action as never } };
+  }
+  if (p.kind === 'seat' && typeof p.action === 'string' && SEAT_ACTIONS.has(p.action)) {
+    return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'seat', action: p.action as never } };
+  }
+  if (p.kind === 'rebuy' && (p.amount === null || Number.isSafeInteger(p.amount))) {
+    return { commandId, expectedVersion: expectedVersion as number, payload: { kind: 'rebuy', amount: p.amount as number | null } };
+  }
+  if (p.kind === 'rebuyDecision' && typeof p.requestId === 'string' && /^r\d{1,6}$/.test(p.requestId) && typeof p.approve === 'boolean') {
+    return {
+      commandId,
+      expectedVersion: expectedVersion as number,
+      payload: { kind: 'rebuyDecision', requestId: p.requestId, approve: p.approve },
+    };
   }
   if (p.kind === 'player' && p.action && typeof p.action === 'object') {
     const { type, amount } = p.action as Record<string, unknown>;
@@ -356,9 +385,11 @@ export class TableService {
       throw err;
     }
     const now = this.now().toISOString();
-    this.commit(state, next, { actorId: playerId, commandId: 'join', commandType: 'join' }, () => {
+    const committed = this.commit(state, next, { actorId: playerId, commandId: 'join', commandType: 'join' }, () => {
       this.insertPlayer(tableId, playerId, seat, name, credential, false, state.settings.startingStack, now);
     });
+    // A mid-session joiner may make the next deal possible.
+    this.afterCommit(committed);
     return { credential };
   }
 
@@ -367,34 +398,38 @@ export class TableService {
     if (!tableId) throw new RequestError(404, 'This invite link is not valid');
     const state = this.load(tableId);
     const seatsTaken = state.seats.filter(Boolean).length;
-    const seated = !!(credential && this.authenticate(inviteId, credential));
+    const auth = credential ? this.authenticate(inviteId, credential) : null;
+    const seated = !!auth && !auth.left;
+    const left = !!auth?.left;
     let message: string | null = null;
-    if (!seated) {
+    if (left) message = 'You left this table. Your results stay available below.';
+    else if (!seated) {
       if (state.status === 'ended') message = 'This session has ended.';
       else if (seatsTaken >= state.seats.length) message = 'This table is full.';
-      else if (state.status !== 'waiting') message = 'This game has already started.';
     }
     return {
       status: state.status,
       settings: { ...state.settings },
       seatsTaken,
       maxSeats: state.seats.length,
-      joinable: !seated && message === null,
+      joinable: !seated && !left && message === null,
       seated,
+      left,
       message,
     };
   }
 
+  /** The seat behind a credential. `left` seats may still read results but no longer play. */
   authenticate(inviteId: string, credential: string): Seated | null {
     if (typeof credential !== 'string' || credential.length < 20 || credential.length > 100) return null;
     const row = this.db
       .prepare(
-        `SELECT p.id AS playerId, p.table_id AS tableId FROM players p
+        `SELECT p.id AS playerId, p.table_id AS tableId, p.left_at IS NOT NULL AS left FROM players p
          JOIN game_tables t ON t.id = p.table_id
          WHERE p.credential_hash = ? AND t.invite_id = ?`,
       )
-      .get(hashCredential(credential), inviteId) as Seated | undefined;
-    return row ?? null;
+      .get(hashCredential(credential), inviteId) as { playerId: string; tableId: string; left: number } | undefined;
+    return row ? { playerId: row.playerId, tableId: row.tableId, left: row.left === 1 } : null;
   }
 
   results(tableId: string): ResultsResponse {
@@ -405,24 +440,26 @@ export class TableService {
         .all(tableId) as { summary_json: string }[]
     ).map((r) => JSON.parse(r.summary_json) as HandSummary);
     const final = state.status === 'ended';
-    const totals = (
+    const rows = (
       final
         ? this.db.prepare(
             `SELECT r.player_id AS playerId, p.display_name AS name, p.seat, r.initial_allocation AS initialAllocation,
-               r.rebuys, r.closing_stack AS closingStack, r.net_result AS netResult
+               r.rebuys, r.closing_stack AS closingStack, r.net_result AS netResult, p.left_at IS NOT NULL AS left
              FROM session_results r JOIN players p ON p.id = r.player_id
-             WHERE r.table_id = ? ORDER BY p.seat`,
+             WHERE r.table_id = ? ORDER BY p.left_at IS NOT NULL, p.seat, p.created_at`,
           )
         : this.db.prepare(
             `SELECT p.id AS playerId, p.display_name AS name, p.seat,
                COALESCE(SUM(CASE WHEN b.kind = 'initial' THEN b.amount END), 0) AS initialAllocation,
                COALESCE(SUM(CASE WHEN b.kind = 'rebuy' THEN b.amount END), 0) AS rebuys,
                p.stack AS closingStack,
-               p.stack - COALESCE(SUM(b.amount), 0) AS netResult
+               p.stack - COALESCE(SUM(b.amount), 0) AS netResult,
+               p.left_at IS NOT NULL AS left
              FROM players p LEFT JOIN buy_ins b ON b.player_id = p.id
-             WHERE p.table_id = ? GROUP BY p.id ORDER BY p.seat`,
+             WHERE p.table_id = ? GROUP BY p.id ORDER BY p.left_at IS NOT NULL, p.seat, p.created_at`,
           )
-    ).all(tableId) as SessionResultRow[];
+    ).all(tableId) as (Omit<SessionResultRow, 'left'> & { left: number })[];
+    const totals: SessionResultRow[] = rows.map((r) => ({ ...r, left: r.left === 1 }));
     return { status: state.status, hands, totals, final };
   }
 
@@ -449,11 +486,19 @@ export class TableService {
     } catch {
       state = undefined;
     }
+    const now = () => this.now().toISOString();
+    if (state && seatOf(state, playerId)?.sittingOut === 'disconnected') {
+      // Sat out by the server while away: deal them in again now that they are back.
+      this.runSystem(tableId, `back-${playerId}-${state.version}`, 'return', (s) => returnAfterReconnect(s, playerId));
+      state = this.states.get(tableId);
+    }
     if (state?.status === 'paused' && state.pauseReason === 'disconnect' && this.everyoneConnected(tableId, state)) {
-      this.runSystem(tableId, `resume-${state.version}`, 'resume', resumeAfterReconnect);
+      this.runSystem(tableId, `resume-${state.version}`, 'resume', (s) => resumeAfterReconnect(s, now()));
     } else {
       this.broadcast(tableId);
     }
+    const latest = this.states.get(tableId);
+    if (latest) this.scheduleDeal(latest);
     return true;
   }
 
@@ -463,8 +508,9 @@ export class TableService {
     conns.delete(playerId);
     const state = this.states.get(tableId);
     if (state?.status === 'running' && participantIds(state).includes(playerId)) {
-      // Until timed recovery (phase 4), a participant's disconnect pauses play; it resumes
-      // automatically once every participant is connected again.
+      // Until timed recovery (phase 4), a disconnect by someone still contesting the hand
+      // pauses play; it resumes automatically once every such player is connected again.
+      // Between hands nobody is waited for: disconnected players are sat out at the next deal.
       this.runSystem(tableId, `pause-${state.version}`, 'pause', (s) => pauseTable(s, 'disconnect'));
     } else {
       this.broadcast(tableId);
@@ -526,47 +572,71 @@ export class TableService {
     } catch (err) {
       return { ok: false, code: 'unavailable', error: (err as Error).message };
     }
-    // A preference does not depend on the table state, so it is not rejected as stale.
-    if (request.payload.kind !== 'preference' && request.expectedVersion !== state.version) {
+    // Turn actions and start/resume depend on the exact table state, so a stale client is
+    // asked to refresh. Preferences, seat changes, rebuys and pause/end requests are
+    // validated against the current state instead (and deduplicated by command id).
+    const versionSensitive =
+      request.payload.kind === 'player' ||
+      (request.payload.kind === 'host' && (request.payload.action === 'start' || request.payload.action === 'resume'));
+    if (versionSensitive && request.expectedVersion !== state.version) {
       return { ok: false, code: 'stale', error: 'The table has changed; refreshing.' };
     }
 
     const now = this.now().toISOString();
     const { payload } = request;
+    const connected = (id: string) => this.isConnected(tableId, id);
     let next: TableState;
+    let commandType: string;
+    let amount: number | null = null;
     try {
       if (payload.kind === 'player') {
+        commandType = payload.action.type;
+        amount = payload.action.amount ?? null;
         next = applyPlayerAction(state, actorId, payload.action, now);
       } else if (payload.kind === 'preference') {
+        commandType = payload.showCards ? 'showCards' : 'hideCards';
         next = setShowCards(state, actorId, payload.showCards);
-        if (next === state) return { ok: true, version: state.version };
-      } else if (payload.action === 'start') {
-        this.requireEveryoneConnected(tableId, state);
-        next = startSession(state, actorId, this.newDeck(), now);
-      } else if (payload.action === 'resume') {
-        this.requireEveryoneConnected(tableId, state);
-        next = resumeTable(state, actorId);
+      } else if (payload.kind === 'seat') {
+        commandType = payload.action;
+        next =
+          payload.action === 'sitOut'
+            ? sitOut(state, actorId)
+            : payload.action === 'return'
+              ? returnToPlay(state, actorId)
+              : leaveTable(state, actorId, now);
+      } else if (payload.kind === 'rebuy') {
+        commandType = payload.amount === null ? 'cancelRebuy' : 'requestRebuy';
+        amount = payload.amount;
+        next = payload.amount === null ? cancelRebuy(state, actorId, now) : requestRebuy(state, actorId, payload.amount, now);
+      } else if (payload.kind === 'rebuyDecision') {
+        commandType = payload.approve ? 'approveRebuy' : 'declineRebuy';
+        next = decideRebuy(state, actorId, payload.requestId, payload.approve, now);
       } else {
-        next = requestEnd(state, actorId);
+        commandType = payload.action;
+        if (payload.action === 'start') {
+          // Players who are not connected are sat out rather than dealt in.
+          next = startSession(sitOutDisconnected(state, connected), actorId, this.newDeck(), now);
+        } else if (payload.action === 'resume') {
+          this.requireEveryoneConnected(tableId, state);
+          next = resumeTable(state, actorId, now);
+        } else if (payload.action === 'pauseAfterHand') {
+          next = requestPause(state, actorId);
+        } else {
+          next = requestEnd(state, actorId, now);
+        }
       }
     } catch (err) {
       if (err instanceof EngineError) return { ok: false, code: err.code, error: err.message };
       throw err;
     }
+    if (next === state) return { ok: true, version: state.version };
 
     try {
       const committed = this.commit(state, next, {
         actorId,
         commandId: request.commandId,
-        commandType:
-          payload.kind === 'player'
-            ? payload.action.type
-            : payload.kind === 'preference'
-              ? payload.showCards
-                ? 'showCards'
-                : 'hideCards'
-              : payload.action,
-        amount: payload.kind === 'player' ? (payload.action.amount ?? null) : null,
+        commandType,
+        amount,
         handNumber: state.hand?.handNumber ?? null,
       });
       this.afterCommit(committed);
@@ -627,16 +697,25 @@ export class TableService {
     const existing = this.timers.get(state.tableId);
     if (existing) clearTimeout(existing);
     this.timers.delete(state.tableId);
-    if (state.status === 'running' && !state.hand) {
-      const handNumber = state.handsCompleted + 1;
-      const timer = setTimeout(() => {
-        this.timers.delete(state.tableId);
-        this.runSystem(state.tableId, `deal-${handNumber}`, 'deal', (s) =>
-          startNextHand(s, this.newDeck(), this.now().toISOString()),
-        );
-      }, this.options.nextHandDelayMs);
-      this.timers.set(state.tableId, timer);
-    }
+    this.scheduleDeal(state);
+  }
+
+  /**
+   * Deal the next hand after the usual delay, if one can be dealt and none is scheduled.
+   * With fewer than two players able to play nothing is scheduled: the next join, return,
+   * applied rebuy, or reconnect arrives back here.
+   */
+  private scheduleDeal(state: TableState): void {
+    if (!canDealNextHand(state) || this.timers.has(state.tableId) || this.closing) return;
+    const handNumber = state.handsCompleted + 1;
+    const timer = setTimeout(() => {
+      this.timers.delete(state.tableId);
+      // Version in the id: after a failed attempt (e.g. too few players connected), a later one can still deal.
+      this.runSystem(state.tableId, `deal-${handNumber}-${state.version}`, 'deal', (s) =>
+        startNextHand(sitOutDisconnected(s, (id) => this.isConnected(state.tableId, id)), this.newDeck(), this.now().toISOString()),
+      );
+    }, this.options.nextHandDelayMs);
+    this.timers.set(state.tableId, timer);
   }
 
   private broadcast(tableId: string): void {
@@ -644,6 +723,13 @@ export class TableService {
     const conns = this.connections.get(tableId) ?? new Map<string, Connection>();
     if (!state) return;
     for (const [playerId, conn] of conns) {
+      if (!seatOf(state, playerId)) {
+        // This player left the table: close their live view (they can still open results).
+        conns.delete(playerId);
+        conn.emit('left');
+        conn.disconnect();
+        continue;
+      }
       conn.emit('state', projectPlayerView(state, playerId, (id) => this.isConnected(tableId, id)));
     }
     const watching = this.observers.get(tableId);
@@ -742,6 +828,7 @@ export class TableService {
         const setStack = this.db.prepare('UPDATE players SET stack = ? WHERE id = ?');
         for (const seat of committed.seats) if (seat) setStack.run(seat.stack, seat.playerId);
       }
+      this.recordRebuysAndDepartures(tableId, prev, committed, now);
       if (committed.status === 'ended' && prev.status !== 'ended') {
         this.recordSessionResults(tableId, committed, now);
       }
@@ -769,23 +856,47 @@ export class TableService {
     for (const r of summary.refunds) insert.run(handId, -1, 'refund', state.seats[r.seat]!.playerId, r.amount);
   }
 
-  private recordSessionResults(tableId: string, state: TableState, now: string): void {
-    const buyIns = this.db.prepare(
-      `SELECT COALESCE(SUM(CASE WHEN kind = 'initial' THEN amount END), 0) AS initial,
-              COALESCE(SUM(CASE WHEN kind = 'rebuy' THEN amount END), 0) AS rebuys
-       FROM buy_ins WHERE player_id = ?`,
+  /**
+   * Record rebuys that became chips in this transition (the unique request id makes a second
+   * insert fail rather than add chips twice) and players who left, with their closing stack.
+   */
+  private recordRebuysAndDepartures(tableId: string, prev: TableState, next: TableState, now: string): void {
+    const wasApplied = new Set(prev.rebuys.filter((r) => r.status === 'applied').map((r) => r.id));
+    const insert = this.db.prepare(
+      `INSERT INTO buy_ins (table_id, player_id, kind, amount, approved_by, created_at, request_id)
+       VALUES (?, ?, 'rebuy', ?, ?, ?, ?)`,
     );
+    for (const r of next.rebuys) {
+      if (r.status === 'applied' && !wasApplied.has(r.id)) insert.run(tableId, r.playerId, r.amount, r.approvedBy ?? null, r.appliedAt ?? now, r.id);
+    }
+    const alreadyLeft = new Set(prev.departed.map((d) => d.playerId));
+    const markLeft = this.db.prepare('UPDATE players SET stack = ?, left_at = ? WHERE id = ? AND left_at IS NULL');
+    for (const d of next.departed) {
+      if (!alreadyLeft.has(d.playerId)) markLeft.run(d.closingStack, d.leftAt, d.playerId);
+    }
+  }
+
+  private recordSessionResults(tableId: string, state: TableState, now: string): void {
+    const players = this.db
+      .prepare(
+        `SELECT p.id, p.stack, p.left_at AS leftAt,
+           COALESCE(SUM(CASE WHEN b.kind = 'initial' THEN b.amount END), 0) AS initial,
+           COALESCE(SUM(CASE WHEN b.kind = 'rebuy' THEN b.amount END), 0) AS rebuys
+         FROM players p LEFT JOIN buy_ins b ON b.player_id = p.id
+         WHERE p.table_id = ? GROUP BY p.id`,
+      )
+      .all(tableId) as { id: string; stack: number; leftAt: string | null; initial: number; rebuys: number }[];
     const insert = this.db.prepare(
       `INSERT INTO session_results (table_id, player_id, initial_allocation, rebuys, closing_stack, net_result, completed_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     let net = 0;
-    for (const seat of state.seats) {
-      if (!seat) continue;
-      const { initial, rebuys } = buyIns.get(seat.playerId) as { initial: number; rebuys: number };
-      const result = seat.stack - initial - rebuys;
+    for (const p of players) {
+      // Seated players close with their final stack; departed players with what they left with.
+      const closing = p.leftAt ? p.stack : (seatOf(state, p.id)?.stack ?? p.stack);
+      const result = closing - p.initial - p.rebuys;
       net += result;
-      insert.run(tableId, seat.playerId, initial, rebuys, seat.stack, result, now);
+      insert.run(tableId, p.id, p.initial, p.rebuys, closing, result, now);
     }
     if (net !== 0) throw new Error('Session results do not reconcile to zero');
   }
@@ -799,11 +910,15 @@ function isInviteCollision(err: unknown): boolean {
 function parseSettings(raw: unknown): TableSettings {
   if (!raw || typeof raw !== 'object') throw new RequestError(400, 'Table settings are required');
   const r = raw as Record<string, unknown>;
-  const settings = { startingStack: r.startingStack, smallBlind: r.smallBlind, bigBlind: r.bigBlind };
-  for (const [key, value] of Object.entries(settings)) {
+  const numbers = { startingStack: r.startingStack, smallBlind: r.smallBlind, bigBlind: r.bigBlind };
+  for (const [key, value] of Object.entries(numbers)) {
     if (!Number.isSafeInteger(value) || (value as number) <= 0) {
       throw new RequestError(400, `${key} must be a positive whole number`);
     }
   }
-  return settings as TableSettings;
+  if (r.allowRebuys !== undefined && typeof r.allowRebuys !== 'boolean') {
+    throw new RequestError(400, 'allowRebuys must be true or false');
+  }
+  // Off unless the host explicitly turns it on.
+  return { ...(numbers as Omit<TableSettings, 'allowRebuys'>), allowRebuys: r.allowRebuys === true };
 }

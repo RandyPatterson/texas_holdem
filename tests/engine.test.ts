@@ -5,6 +5,7 @@ import {
   addPlayer,
   applyPlayerAction,
   buildPots,
+  canDealNextHand,
   createTable,
   EngineError,
   legalActionsFor,
@@ -179,7 +180,9 @@ describe('heads-up hand flow', () => {
     expect(s.hand).toBeNull();
     expect(s.lastHand!.board).toEqual(DRY_BOARD);
     expect(stacks(s)).toEqual([2000, 0]);
-    expect(s.status).toBe('ended');
+    // A busted player can rebuy, so the table waits instead of ending.
+    expect(s.status).toBe('running');
+    expect(canDealNextHand(s)).toBe(false);
   });
 
   it('returns uncalled excess when stacks are unequal', () => {
@@ -265,7 +268,9 @@ describe('table lifecycle', () => {
     expect(s.seats.every(Boolean)).toBe(true);
     expect(() => addPlayer(s, { playerId: 'x', name: 'Extra' })).toThrow(/full/);
     const started = startSession(addPlayer(createTable('t2', { startingStack: 100, smallBlind: 1, bigBlind: 2 }, { playerId: 'a', name: 'Ann' }), { playerId: 'b', name: 'Bob' }).state, 'a', fullDeck(), NOW);
-    expect(() => addPlayer(started, { playerId: 'c', name: 'Cy' })).toThrow(/already started/);
+    // Joining mid-session is allowed: the new player waits for the next hand.
+    const joined = addPlayer(started, { playerId: 'c', name: 'Cy' }).state;
+    expect(joined.hand!.players.map((p) => p.playerId)).toEqual(['a', 'b']);
   });
 
   it('validates settings', () => {
@@ -281,14 +286,14 @@ describe('table lifecycle', () => {
     const running = startSession(s, HOST, deck, NOW);
     const paused = pauseTable(running, 'disconnect');
     expect(() => act(paused, HOST, { type: 'call' })).toThrow(/paused/);
-    expect(() => resumeTable(paused, GUEST)).toThrow(/host/);
-    expect(() => requestEnd(paused, GUEST)).toThrow(/host/);
-    expect(resumeTable(paused, HOST).status).toBe('running');
+    expect(() => resumeTable(paused, GUEST, NOW)).toThrow(/host/);
+    expect(() => requestEnd(paused, GUEST, NOW)).toThrow(/host/);
+    expect(resumeTable(paused, HOST, NOW).status).toBe('running');
   });
 
   it('finishes the current hand before a requested end', () => {
     let s = startSession(newTable(), HOST, deck, NOW);
-    s = requestEnd(s, HOST);
+    s = requestEnd(s, HOST, NOW);
     expect(s.status).toBe('running');
     s = act(s, HOST, { type: 'fold' });
     expect(s.status).toBe('ended');
@@ -330,7 +335,7 @@ describe('invariants over random legal play', () => {
       let s = startSession(newTable(stacks, [5, 10]), HOST, shuffleDeck(rand), NOW);
       const total = stacks[0] + stacks[1];
       let guard = 0;
-      while (s.status === 'running' && guard++ < 2000) {
+      while ((s.hand || canDealNextHand(s)) && guard++ < 2000) {
         if (!s.hand) {
           s = startNextHand(s, shuffleDeck(rand), NOW);
         } else {

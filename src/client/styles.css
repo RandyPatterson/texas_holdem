@@ -1312,3 +1312,98 @@ details summary {
   margin-bottom: 8px;
   color: var(--accent);
 }
+
+/* Phase 3: seat lifecycle badges, seat controls, rebuy approvals, history. */
+.badge-sitout,
+.badge-leaving {
+  background: #4a4030;
+}
+
+.badge-next {
+  background: #24465a;
+}
+
+.badge-rebuy {
+  background: #2f5a3a;
+}
+
+.seat.sitting-out {
+  opacity: 0.65;
+}
+
+.seat-controls .seat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rebuy-form label {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.rebuy-form input {
+  max-width: 160px;
+}
+
+.rebuy-requests ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.rebuy-requests li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rebuy-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.results tr.left-player td {
+  opacity: 0.8;
+}
+
+.history-page .history-hand {
+  border-top: 1px solid #2f4338;
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+/* Create-table "Allow rebuys" checkbox with its hover/focus explanation. */
+.checkbox-field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.checkbox-field input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+}
+
+.setting-tip {
+  position: relative;
+}
+
+.setting-tip .tooltip {
+  left: 0;
+  right: auto;
+  max-width: min(320px, 85vw);
+}
+
+.info-dot {
+  color: var(--muted);
+}

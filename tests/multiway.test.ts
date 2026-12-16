@@ -3,6 +3,7 @@ import { fullDeck, shuffleDeck } from '../src/engine/cards';
 import {
   addPlayer,
   applyPlayerAction,
+  canDealNextHand,
   createTable,
   legalActionsFor,
   setShowCards,
@@ -257,8 +258,10 @@ describe('saved state upgrade', () => {
     s = act(s, 0, { type: 'call' });
     const v1 = JSON.parse(JSON.stringify({ ...s, engineSchemaVersion: 1 }));
     for (const p of v1.hand.players) delete p.actedBetLevel;
+    for (const key of ['pauseRequested', 'rebuys', 'departed']) delete v1[key];
     const upgraded = upgradeState(v1, 1);
-    expect(upgraded.engineSchemaVersion).toBe(2);
+    expect(upgraded.engineSchemaVersion).toBe(3);
+    expect(upgraded).toMatchObject({ pauseRequested: false, rebuys: [], departed: [] });
     expect(legalActionsFor(upgraded, id(1))).toMatchObject({ canCheck: true, raise: { min: 20, max: 1000 } });
     expect(() => upgradeState(v1, 99)).toThrow(/schema 99/);
   });
@@ -285,7 +288,7 @@ describe('invariants over generated multiway play', () => {
       const total = stackList.reduce((a, b) => a + b, 0);
       let s = startSession(table(stackList), id(0), shuffleDeck(rand), NOW);
       let guard = 0;
-      while (s.status === 'running' && guard++ < 3000) {
+      while ((s.hand || canDealNextHand(s)) && guard++ < 3000) {
         if (!s.hand) {
           s = startNextHand(s, shuffleDeck(rand), NOW);
         } else {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { HandSummary, ResultsResponse } from '../shared/types';
 import { api } from './api';
+import { navigate } from './navigation';
 import { PlayingCard } from './PlayingCard';
 
 const ACTION_LABELS: Record<string, string> = {
@@ -67,6 +68,45 @@ export function HandSummaryView({ hand }: { hand: HandSummary }) {
   );
 }
 
+/** The session totals table; departed players are marked and keep the balance they left with. */
+export function SessionTotals({ results }: { results: ResultsResponse }) {
+  return (
+    <section className="results" aria-label="Session results">
+      <h2>{results.final ? 'Final results' : 'Session totals'}</h2>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Player</th>
+            <th scope="col">Buy-in</th>
+            <th scope="col">Chips</th>
+            <th scope="col">Net</th>
+          </tr>
+        </thead>
+        <tbody>
+          {results.totals.map((t) => (
+            <tr key={t.playerId} className={t.left ? 'left-player' : undefined}>
+              <td>
+                {t.name}
+                {t.left && <span className="muted"> (left)</span>}
+              </td>
+              <td>
+                {(t.initialAllocation + t.rebuys).toLocaleString()}
+                {t.rebuys > 0 && <span className="muted"> (incl. {t.rebuys.toLocaleString()} rebuys)</span>}
+              </td>
+              <td>{t.closingStack.toLocaleString()}</td>
+              <td className={t.netResult > 0 ? 'pos' : t.netResult < 0 ? 'neg' : ''}>
+                {t.netResult > 0 ? '+' : ''}
+                {t.netResult.toLocaleString()}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!results.final && <p className="hint">Live balances update between hands.</p>}
+    </section>
+  );
+}
+
 export function ResultsPanel({ invite, refreshKey }: { invite: string; refreshKey: string }) {
   const [results, setResults] = useState<ResultsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,47 +125,21 @@ export function ResultsPanel({ invite, refreshKey }: { invite: string; refreshKe
   if (error) return <p className="error">{error}</p>;
   if (!results) return null;
   return (
-    <section className="results" aria-label="Session results">
-      <h2>{results.final ? 'Final results' : 'Session totals'}</h2>
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Player</th>
-            <th scope="col">Buy-in</th>
-            <th scope="col">Chips</th>
-            <th scope="col">Net</th>
-          </tr>
-        </thead>
-        <tbody>
-          {results.totals.map((t) => (
-            <tr key={t.playerId}>
-              <td>{t.name}</td>
-              <td>{(t.initialAllocation + t.rebuys).toLocaleString()}</td>
-              <td>{t.closingStack.toLocaleString()}</td>
-              <td className={t.netResult > 0 ? 'pos' : t.netResult < 0 ? 'neg' : ''}>
-                {t.netResult > 0 ? '+' : ''}
-                {t.netResult.toLocaleString()}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <>
+      <SessionTotals results={results} />
       {results.hands.length > 0 && (
-        <details>
-          <summary>Completed hands ({results.hands.length})</summary>
-          {results.hands.map((h) => (
-            <div key={h.handNumber} className="history-hand">
-              <h3>
-                Hand #{h.handNumber}{' '}
-                {h.board.map((c) => (
-                  <PlayingCard key={c} card={c} small />
-                ))}
-              </h3>
-              <HandSummaryView hand={h} />
-            </div>
-          ))}
-        </details>
+        <p>
+          <a
+            href={`/t/${invite}/history`}
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(`/t/${invite}/history`);
+            }}
+          >
+            Hand history ({results.hands.length} {results.hands.length === 1 ? 'hand' : 'hands'})
+          </a>
+        </p>
       )}
-    </section>
+    </>
   );
 }
