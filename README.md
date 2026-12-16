@@ -91,7 +91,7 @@ $subscription = '<subscription GUID>'
 .\azure-host.ps1 delete -SubscriptionId $subscription  # prompts; permanently deletes data too
 ```
 
-Running `.\azure-host.ps1 deploy` prompts for the subscription ID and SSH source CIDR.
+Running `.\azure-host.ps1 deploy` without a saved or supplied subscription ID fails; without a CIDR it prompts for one.
 Enter your current **public IPv4 address followed by `/32`** for the CIDR, not your
 computer's local/LAN address or the Azure VM's address. Supplying `-SshSourceCidr`
 skips that prompt; use explicit parameters for unattended execution. Blank or invalid
@@ -104,6 +104,21 @@ SSH user `azureuser`, and public key `$HOME\.ssh\id_ed25519.pub`. Override with
 your machine. SSH is non-interactive; load passphrase-protected keys into `ssh-agent`.
 Use the same settings on subsequent deploys; start/stop/delete only need the subscription,
 resource group, and VM name. All commands support `-WhatIf`.
+
+**Saved settings:** to avoid retyping these, put them in `azure-host.parameters.psd1` next to the
+script; it is git-ignored because it holds your subscription ID and IP. The script loads it
+automatically, so `.\azure-host.ps1 deploy`, `stop`, `start` and `delete` need no other arguments.
+Command-line values override the file (for example `-SshSourceCidr` after your IP changes), and
+`-ParametersFile <path>` selects a different file. Allowed keys: `SubscriptionId`, `ResourceGroup`,
+`VmName`, `Location`, `AdminUsername`, `SshPublicKeyPath`, `SshPrivateKeyPath`, `SshSourceCidr`, `DomainName`.
+
+```powershell
+@{
+    SubscriptionId = '<subscription GUID>'
+    SshSourceCidr  = '<your public IPv4>/32'
+    DomainName     = 'poker.azureinsiders.com'   # optional
+}
+```
 
 Deploy is re-entrant: an incremental ARM deployment reconciles named resources without
 recreating the VM or formatting its existing disk. Rerun after an interrupted deployment.

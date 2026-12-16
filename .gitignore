@@ -9,3 +9,6 @@ data/
 /infra/azure-host.json
 /infra/install-host.sh
 /tests/azure-host-installer.Tests.sh
+
+# Local deployment settings for azure-host.ps1 (subscription id, IP)
+/azure-host.parameters.psd1
