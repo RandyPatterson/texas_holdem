@@ -1185,3 +1185,13 @@ details summary {
   color: var(--muted);
   font-size: 0.8rem;
 }
+
+/* Admin sign-in status above the create-table form. */
+.admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}

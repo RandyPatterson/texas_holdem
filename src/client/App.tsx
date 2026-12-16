@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { HostActionType, TableInfoResponse } from '../shared/types';
 import { MAX_NAME_LENGTH } from '../shared/types';
 import { ActionBar } from './ActionBar';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { animationsEnabled, setAnimationsEnabled } from './PlayingCard';
 import { setSoundEnabled, soundEnabled } from './sound';
 import { useTableSounds } from './useTableSounds';
@@ -55,7 +55,7 @@ export function App() {
         ) : match ? (
           <TablePage invite={match[1]} />
         ) : (
-          <CreateTablePage />
+          <HomePage />
         )}
       </main>
     </div>
@@ -182,7 +182,160 @@ function NumberField(props: { id: string; label: string; value: number; onChange
   );
 }
 
-function CreateTablePage() {
+type AdminState =
+  | { kind: 'checking' }
+  | { kind: 'unreachable'; message: string }
+  | { kind: 'signedOut'; notice: string | null }
+  | { kind: 'signedIn'; expiresAt: number };
+
+const EXPIRED_NOTICE = 'Your admin session has expired. Log in again to create a table.';
+
+/** Home page: only the configured admin can create tables. Player and observer links never need this. */
+function HomePage() {
+  const [state, setState] = useState<AdminState>({ kind: 'checking' });
+
+  const check = () => {
+    setState({ kind: 'checking' });
+    api
+      .session()
+      .then((s) =>
+        setState(s.authenticated && s.expiresAt ? { kind: 'signedIn', expiresAt: Date.parse(s.expiresAt) } : { kind: 'signedOut', notice: null }),
+      )
+      .catch((e: Error) => setState({ kind: 'unreachable', message: e.message }));
+  };
+  useEffect(check, []);
+
+  // Sessions have a fixed lifetime: show the login form as soon as this one runs out.
+  const expiresAt = state.kind === 'signedIn' ? state.expiresAt : null;
+  useEffect(() => {
+    if (expiresAt === null) return;
+    const timer = setTimeout(() => setState({ kind: 'signedOut', notice: EXPIRED_NOTICE }), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
+  if (state.kind === 'checking') return <p className="panel">Loading…</p>;
+  if (state.kind === 'unreachable') {
+    return (
+      <div className="panel">
+        <p className="error" role="alert">
+          {state.message}
+        </p>
+        <button type="button" className="btn" onClick={check}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (state.kind === 'signedOut') {
+    return (
+      <AdminLogin
+        notice={state.notice}
+        onLogin={(at) => setState({ kind: 'signedIn', expiresAt: at })}
+      />
+    );
+  }
+  return (
+    <>
+      <AdminBar onLoggedOut={() => setState({ kind: 'signedOut', notice: 'You are logged out.' })} />
+      <CreateTablePage onSessionExpired={() => setState({ kind: 'signedOut', notice: EXPIRED_NOTICE })} />
+    </>
+  );
+}
+
+function AdminLogin({ notice, onLogin }: { notice: string | null; onLogin: (expiresAt: number) => void }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const session = await api.login(username, password);
+      setPassword('');
+      onLogin(Date.parse(session.expiresAt!));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="panel" onSubmit={submit} aria-labelledby="admin-login-title">
+      <h1 id="admin-login-title">Admin login</h1>
+      <p className="muted">
+        Only the admin can create tables. Players and observers don't need to log in: open the invite or observer link you were
+        sent.
+      </p>
+      {notice && (
+        <p className="banner" role="status">
+          {notice}
+        </p>
+      )}
+      <div className="field">
+        <label htmlFor="admin-username">Username</label>
+        <input id="admin-username" required autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="admin-password">Password</label>
+        <input
+          id="admin-password"
+          type="password"
+          required
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </div>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <button type="submit" className="btn primary" disabled={busy}>
+        {busy ? 'Logging in…' : 'Log in'}
+      </button>
+    </form>
+  );
+}
+
+function AdminBar({ onLoggedOut }: { onLoggedOut: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="admin-bar">
+      <span className="muted">Signed in as admin</span>
+      <button
+        type="button"
+        className="btn small"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await api.logout();
+            onLoggedOut();
+          } catch (err) {
+            setError((err as Error).message);
+            setBusy(false);
+          }
+        }}
+      >
+        Log out
+      </button>
+      {error && (
+        <span className="error" role="alert">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [name, setName] = useState('');
   const [startingStack, setStartingStack] = useState(1000);
   const [smallBlind, setSmallBlind] = useState(5);
@@ -199,6 +352,7 @@ function CreateTablePage() {
       const { inviteId } = await api.createTable(name, { startingStack, smallBlind, bigBlind });
       navigate(`/t/${inviteId}`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return onSessionExpired();
       setError((err as Error).message);
     } finally {
       setBusy(false);

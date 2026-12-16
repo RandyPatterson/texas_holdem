@@ -1,6 +1,6 @@
 # Authentication Feature Plan
 
-Status: Approved 2026-12-16. Implementation not started.
+Status: Approved 2026-12-16. Implemented 2026-12-16.
 
 This is a standalone milestone before Phase 3 of [PLAN.md](./PLAN.md).
 

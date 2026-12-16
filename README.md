@@ -25,14 +25,36 @@ Requires Node.js 22+.
 
 ```sh
 npm install
+cp .env.example .env   # then set your own ADMIN_USERNAME / ADMIN_PASSWORD (required; .env is git-ignored)
 npm run dev        # API server on :3001 (auto-reload) + Vite client on http://localhost:5173
 npm test           # engine scenarios + server/socket/SQLite integration tests
 npm run build      # typecheck + production client build (dist/client)
 NODE_ENV=production npm start   # serves API, sockets and the built client on $PORT
 ```
 
-Open the app, create a table, and share the invite link. Testing several players on one machine needs
+Open the app, log in as the admin, create a table, and share the invite link. Players and observers
+never log in. Testing several players on one machine needs
 separate cookie jars (e.g. one normal and one private window, or `localhost` vs `127.0.0.1`).
+
+## Admin login
+
+Only the single admin configured on the server can **create tables**. Everything else is unchanged:
+players join and play through invite links, observers watch through observer links, and the host
+controls a table through the host seat they got when creating it. None of those need an admin login.
+
+- **Configuration:** set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in the server environment. The server
+  refuses to start if either is missing or empty; there are no defaults. Changing them requires a
+  restart. For local development the server also reads a git-ignored `.env` file (see
+  `.env.example`); real environment variables take precedence. Never commit real values.
+- **Login:** the home page shows a login form when signed out and the create-table form plus a
+  **Log out** button when signed in. Wrong credentials get a generic "Invalid username or password";
+  each address may try 10 times per 15 minutes.
+- **Sessions:** the admin cookie (`th_admin`, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS) lasts
+  exactly 12 hours from login, then the home page asks you to log in again. Sessions are kept in
+  server memory only, so a server restart or redeploy logs the admin out. Only token hashes are stored.
+- **Separate from seats:** logging out or expiring never clears seat cookies, disconnects anyone, or
+  removes host controls. Logging in grants no access to other seats, private cards, host controls,
+  or results.
 
 ## Layout
 
@@ -51,6 +73,8 @@ separate cookie jars (e.g. one normal and one private window, or `localhost` vs 
 
 | Variable | Default | Notes |
 | --- | --- | --- |
+| `ADMIN_USERNAME` | — (**required**) | The admin who may create tables. Startup fails if missing or empty. |
+| `ADMIN_PASSWORD` | — (**required**) | Keep it secret: never commit it or bake it into an image. |
 | `PORT` | `3001` | HTTP/WebSocket port. |
 | `DATABASE_PATH` | `data/holdem.sqlite` | Must be on a persistent **local** volume (not a network filesystem). |
 | `NODE_ENV` | — | `production` serves `dist/client`, enables CSP and secure cookies. |
@@ -66,9 +90,12 @@ WebSockets). The container image is provider-neutral:
 
 ```sh
 docker build -t holdem-preview .
-docker run -d --name holdem -p 3000:3000 -e TRUST_PROXY=true -v holdem-data:/data holdem-preview
+# admin.env holds ADMIN_USERNAME=... and ADMIN_PASSWORD=... (keep it out of git; chmod 600)
+docker run -d --name holdem -p 3000:3000 -e TRUST_PROXY=true --env-file admin.env -v holdem-data:/data holdem-preview
 ```
 
+The image contains no credentials; supply them at run time (an env file or your platform's secret
+store). With Docker Compose, use `env_file: admin.env` rather than writing the values in the compose file.
 The database lives on the `/data` volume. Never run two instances against the same database.
 
 ### Local Azure hosting scripts (not committed)
@@ -110,7 +137,18 @@ script; it is git-ignored because it holds your subscription ID and IP. The scri
 automatically, so `.\azure-host.ps1 deploy`, `stop`, `start` and `delete` need no other arguments.
 Command-line values override the file (for example `-SshSourceCidr` after your IP changes), and
 `-ParametersFile <path>` selects a different file. Allowed keys: `SubscriptionId`, `ResourceGroup`,
-`VmName`, `Location`, `AdminUsername`, `SshPublicKeyPath`, `SshPrivateKeyPath`, `SshSourceCidr`, `DomainName`.
+`VmName`, `Location`, `AdminUsername`, `SshPublicKeyPath`, `SshPrivateKeyPath`, `SshSourceCidr`, `DomainName`,
+`AppAdminUsername`.
+
+**App admin credentials:** the app's admin login is stored on the VM in
+`/etc/private-holdem/admin.env` (root-only, mode 600) and passed to the container with `--env-file`;
+it is never in the image, the parameters file, or command-line arguments. The first deploy (or any
+deploy where that file is missing) prompts for the username (unless `-AppAdminUsername` or
+`AppAdminUsername` is saved) and for the password twice, hidden, then sends them over SSH stdin.
+Later deploys reuse them without prompting. To change them, run
+`.\azure-host.ps1 deploy -SetAdminCredentials`. The installer refuses to replace the app if the file
+is missing, so a deploy can never start an unauthenticated server.
+(`AdminUsername` is the VM's SSH user, unrelated to the app admin.)
 
 ```powershell
 @{

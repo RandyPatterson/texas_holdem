@@ -177,6 +177,12 @@ export interface ResultsResponse {
   final: boolean;
 }
 
+/** Whether this browser has an active admin session (never includes credentials or tokens). */
+export interface AdminSession {
+  authenticated: boolean;
+  expiresAt?: string;
+}
+
 export interface TableInfoResponse {
   status: TableStatus;
   settings: TableSettings;

@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { Server as SocketServer, type Socket } from 'socket.io';
-import { isInviteId, seatCookieName } from './auth';
-import type { ServerConfig } from './config';
+import { ADMIN_COOKIE, ADMIN_SESSION_MS, AdminSessions, isInviteId, seatCookieName } from './auth';
+import { requireAdminCredentials, type ServerConfig } from './config';
 import { openDatabase, type DB } from './db';
 import { RequestError, TableService } from './tableService';
 
@@ -17,12 +17,19 @@ export interface AppServer {
   close(): Promise<void>;
 }
 
-type Options = Pick<ServerConfig, 'databasePath' | 'allowedOrigins' | 'cookieSecure' | 'trustProxy' | 'nextHandDelayMs' | 'clientDir'> & {
+type Options = Pick<
+  ServerConfig,
+  'databasePath' | 'allowedOrigins' | 'cookieSecure' | 'trustProxy' | 'nextHandDelayMs' | 'clientDir' | 'adminUsername' | 'adminPassword'
+> & {
   log?: (message: string) => void;
   /** Player commands allowed per 5-second window (abuse protection; humans act far slower). */
   commandsPer5s?: number;
   /** How often expired ended tables are purged. Defaults to hourly. */
   cleanupIntervalMs?: number;
+  /** Admin login attempts allowed per client address every 15 minutes. Defaults to 10. */
+  loginAttemptsPer15Min?: number;
+  /** Absolute admin session lifetime. Defaults to 12 hours (overridable for tests). */
+  adminSessionMs?: number;
 };
 
 /** Simple fixed-window limiter keyed by client address. */
@@ -43,6 +50,11 @@ function rateLimiter(limit: number, windowMs: number) {
 
 export function createAppServer(options: Options): AppServer {
   const log = options.log ?? ((m: string) => console.log(m));
+  const { adminUsername, adminPassword } = requireAdminCredentials(options.adminUsername, options.adminPassword);
+  const adminSessionMs = options.adminSessionMs ?? ADMIN_SESSION_MS;
+  const admins = new AdminSessions(adminUsername, adminPassword, { sessionMs: adminSessionMs });
+  const sweepAdmins = setInterval(() => admins.sweep(), 10 * 60 * 1000);
+  sweepAdmins.unref();
   const db = openDatabase(options.databasePath);
   const service = new TableService(db, { nextHandDelayMs: options.nextHandDelayMs, log });
   service.recoverAfterRestart();
@@ -118,7 +130,61 @@ export function createAppServer(options: Options): AppServer {
     return invite;
   };
 
+  // ---- Admin authentication (only table creation requires it) --------------
+
+  const loginLimit = rateLimiter(options.loginAttemptsPer15Min ?? 10, 15 * 60_000);
+  const adminToken = (req: Request): string | undefined => parseCookie(req.headers.cookie ?? '')[ADMIN_COOKIE];
+  const setAdminCookie = (res: Response, value: string, maxAgeSeconds: number) => {
+    res.append(
+      'Set-Cookie',
+      stringifySetCookie({
+        name: ADMIN_COOKIE,
+        value,
+        httpOnly: true,
+        secure: options.cookieSecure,
+        sameSite: 'strict',
+        path: '/',
+        maxAge: maxAgeSeconds,
+      }),
+    );
+  };
+
+  api.use('/auth', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  api.post('/auth/login', (req, res) => {
+    if (!loginLimit(req.ip ?? 'unknown')) {
+      return void res.status(429).json({ error: 'Too many login attempts. Wait a few minutes and try again.' });
+    }
+    const session = admins.login(req.body?.username, req.body?.password);
+    if (!session) {
+      log('Admin login failed');
+      throw new RequestError(401, 'Invalid username or password');
+    }
+    log('Admin logged in');
+    setAdminCookie(res, session.token, Math.floor(adminSessionMs / 1000));
+    res.json({ authenticated: true, expiresAt: new Date(session.expiresAt).toISOString() });
+  });
+
+  api.get('/auth/session', (req, res) => {
+    const expiresAt = admins.validate(adminToken(req));
+    res.json(expiresAt ? { authenticated: true, expiresAt: new Date(expiresAt).toISOString() } : { authenticated: false });
+  });
+
+  api.post('/auth/logout', (req, res) => {
+    // Seat cookies and live connections are deliberately left alone.
+    admins.revoke(adminToken(req));
+    setAdminCookie(res, '', 0);
+    res.json({ authenticated: false });
+  });
+
   api.post('/tables', (req, res) => {
+    // Checked before anything is validated or written, so a rejected request leaves no table or seat behind.
+    if (!admins.validate(adminToken(req))) {
+      throw new RequestError(401, 'Admin login required to create a table. Your session may have expired; please log in again.');
+    }
     const { hostName, startingStack, smallBlind, bigBlind } = req.body ?? {};
     const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind });
     setSeatCookie(res, inviteId, credential);
@@ -255,6 +321,7 @@ export function createAppServer(options: Options): AppServer {
         });
       }),
     close: async () => {
+      clearInterval(sweepAdmins);
       service.close();
       await new Promise<void>((resolve) => io.close(() => resolve()));
       if (httpServer.listening) await new Promise<void>((resolve) => httpServer.close(() => resolve()));

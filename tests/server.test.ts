@@ -25,8 +25,14 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(file = dbPath, extra: { commandsPer5s?: number } = {}): Promise<{ server: AppServer; base: string }> {
+const ADMIN = { username: 'admin', password: 'correct horse battery staple' };
+
+type StartExtra = { commandsPer5s?: number; loginAttemptsPer15Min?: number; adminSessionMs?: number };
+
+async function start(file = dbPath, extra: StartExtra = {}): Promise<{ server: AppServer; base: string }> {
   const server = createAppServer({
+    adminUsername: ADMIN.username,
+    adminPassword: ADMIN.password,
     ...extra,
     databasePath: file,
     allowedOrigins: [],
@@ -61,8 +67,16 @@ async function post(base: string, url: string, body: unknown, cookie?: string) {
   });
 }
 
+/** Logs in as the configured admin and returns the admin cookie (`th_admin=...`). */
+async function adminLogin(base: string): Promise<string> {
+  const res = await post(base, '/api/auth/login', ADMIN);
+  expect(res.status).toBe(200);
+  return cookieFrom(res);
+}
+
 async function setupTable(base: string, settings = { startingStack: 1000, smallBlind: 10, bigBlind: 20 }) {
-  const created = await post(base, '/api/tables', { hostName: 'Hosty', ...settings });
+  const admin = await adminLogin(base);
+  const created = await post(base, '/api/tables', { hostName: 'Hosty', ...settings }, admin);
   expect(created.status).toBe(201);
   const { inviteId } = (await created.json()) as { inviteId: string };
   const hostCookie = cookieFrom(created);
@@ -159,9 +173,10 @@ async function checkDown(a: Client, b: Client, handNumber: number) {
 describe('table HTTP API', () => {
   it('validates input, limits seats, and protects results', async () => {
     const { base } = await start();
-    expect((await post(base, '/api/tables', { hostName: '', startingStack: 100, smallBlind: 1, bigBlind: 2 })).status).toBe(400);
-    expect((await post(base, '/api/tables', { hostName: 'A', startingStack: 100, smallBlind: 2, bigBlind: 2 })).status).toBe(400);
-    expect((await post(base, '/api/tables', { hostName: 'A'.repeat(21), startingStack: 100, smallBlind: 1, bigBlind: 2 })).status).toBe(400);
+    const admin = await adminLogin(base);
+    expect((await post(base, '/api/tables', { hostName: '', startingStack: 100, smallBlind: 1, bigBlind: 2 }, admin)).status).toBe(400);
+    expect((await post(base, '/api/tables', { hostName: 'A', startingStack: 100, smallBlind: 2, bigBlind: 2 }, admin)).status).toBe(400);
+    expect((await post(base, '/api/tables', { hostName: 'A'.repeat(21), startingStack: 100, smallBlind: 1, bigBlind: 2 }, admin)).status).toBe(400);
 
     const { inviteId, hostCookie } = await setupTable(base);
     for (let i = 3; i <= 9; i++) {
@@ -445,7 +460,7 @@ describe('nine-player table', () => {
   it('plays many hands with nine clients without skipped turns, stuck rounds, leaks, or duplicate settlement', async () => {
     // Bots act instantly, far faster than the per-player limit intended for humans.
     const { base, server } = await start(dbPath, { commandsPer5s: 1000 });
-    const created = await post(base, '/api/tables', { hostName: 'Seat0', startingStack: 1000, smallBlind: 5, bigBlind: 10 });
+    const created = await post(base, '/api/tables', { hostName: 'Seat0', startingStack: 1000, smallBlind: 5, bigBlind: 10 }, await adminLogin(base));
     const { inviteId } = (await created.json()) as { inviteId: string };
     const cookies = [cookieFrom(created)];
     for (let i = 1; i < 9; i++) cookies.push(cookieFrom(await post(base, `/api/tables/${inviteId}/join`, { name: `Seat${i}` })));
@@ -658,5 +673,153 @@ describe('observers over sockets', () => {
     const bad = io(base, { auth: { invite: 'nosuchtable0000000', observer: true }, transports: ['websocket'], reconnection: false });
     sockets.push(bad);
     await expect(new Promise((_, reject) => bad.once('connect_error', reject))).rejects.toThrow(/invalid-table/);
+  });
+});
+
+describe('admin authentication', () => {
+  const settings = { hostName: 'Hosty', startingStack: 1000, smallBlind: 5, bigBlind: 10 };
+  const tableCount = (server: AppServer) => (server.db.prepare('SELECT COUNT(*) AS n FROM game_tables').get() as { n: number }).n;
+  const playerCount = (server: AppServer) => (server.db.prepare('SELECT COUNT(*) AS n FROM players').get() as { n: number }).n;
+  const session = async (base: string, cookie?: string) =>
+    (await fetch(`${base}/api/auth/session`, { headers: cookie ? { cookie } : {} })).json();
+
+  /** A rejected create must answer 401 and leave no table, seat, or seat cookie behind. */
+  async function expectCreateRejected(server: AppServer, base: string, cookie?: string) {
+    const before = [tableCount(server), playerCount(server)];
+    const res = await post(base, '/api/tables', settings, cookie);
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as { error: string }).error).toMatch(/Admin login required/);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect([tableCount(server), playerCount(server)]).toEqual(before);
+  }
+
+  it('logs in only with the configured credentials, with secure cookie flags and no caching', async () => {
+    const { base, server } = await start();
+    for (const body of [
+      { username: ADMIN.username, password: 'wrong' },
+      { username: 'Admin', password: ADMIN.password },
+      { username: ADMIN.username },
+      {},
+    ]) {
+      const res = await post(base, '/api/auth/login', body);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: 'Invalid username or password' });
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+
+    const ok = await post(base, '/api/auth/login', ADMIN);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('cache-control')).toBe('no-store');
+    const header = ok.headers.get('set-cookie')!;
+    expect(header).toMatch(/^th_admin=/);
+    expect(header).toMatch(/Max-Age=43200/);
+    expect(header).not.toMatch(/Secure/); // cookieSecure is false for local http in these tests
+    const admin = cookieFrom(ok);
+    const body = (await ok.json()) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(['authenticated', 'expiresAt']);
+    expect(JSON.stringify(body)).not.toContain(admin.split('=')[1]);
+
+    const status = await fetch(`${base}/api/auth/session`, { headers: { cookie: admin } });
+    expect(status.headers.get('cache-control')).toBe('no-store');
+    expect(await status.json()).toMatchObject({ authenticated: true });
+    expect(await session(base)).toEqual({ authenticated: false });
+
+    const created = await post(base, '/api/tables', settings, admin);
+    expect(created.status).toBe(201);
+    expect(cookieFrom(created)).toMatch(/^th_[1-9]\d{5}=/); // the creator is still seated as host
+    expect(tableCount(server)).toBe(1);
+  });
+
+  it('rejects missing, forged, logged-out, expired and pre-restart sessions without writing anything', async () => {
+    const { base, server } = await start(dbPath, { adminSessionMs: 300 });
+    await expectCreateRejected(server, base);
+    await expectCreateRejected(server, base, 'th_admin=forged-token-value');
+
+    const loggedOut = await adminLogin(base);
+    const out = await post(base, '/api/auth/logout', {}, loggedOut);
+    expect(out.headers.get('set-cookie')).toMatch(/^th_admin=;.*Max-Age=0/);
+    expect(await session(base, loggedOut)).toEqual({ authenticated: false });
+    await expectCreateRejected(server, base, loggedOut);
+
+    const expiring = await adminLogin(base);
+    expect((await post(base, '/api/tables', settings, expiring)).status).toBe(201);
+    await new Promise((r) => setTimeout(r, 350));
+    expect(await session(base, expiring)).toEqual({ authenticated: false });
+    await expectCreateRejected(server, base, expiring);
+
+    const beforeRestart = await adminLogin(base);
+    await stop(server);
+    const restarted = await start(dbPath);
+    await expectCreateRejected(restarted.server, restarted.base, beforeRestart);
+    expect(tableCount(restarted.server)).toBe(1);
+  });
+
+  it('never affects anonymous joining, observing, host controls or reconnects', async () => {
+    const { base } = await start();
+    const admin = await adminLogin(base);
+    const created = await post(base, '/api/tables', settings, admin);
+    const { inviteId } = (await created.json()) as { inviteId: string };
+    const hostCookie = cookieFrom(created);
+
+    // Logging out leaves the host seat cookie and later play untouched.
+    const out = await post(base, '/api/auth/logout', {}, `${admin}; ${hostCookie}`);
+    expect(out.headers.get('set-cookie')).not.toContain(`th_${inviteId}`);
+
+    const joined = await post(base, `/api/tables/${inviteId}/join`, { name: 'Guest' });
+    expect(joined.status).toBe(201);
+    const guestCookie = cookieFrom(joined);
+    const watcher = io(base, { auth: { invite: inviteId, observer: true }, transports: ['websocket'], reconnection: false });
+    sockets.push(watcher);
+    await new Promise((resolve, reject) => (watcher.once('state', resolve), watcher.once('connect_error', reject)));
+
+    const h = await connect(base, inviteId, `${admin}; ${hostCookie}`);
+    const g = await connect(base, inviteId, guestCookie);
+    expect(await h.send(host('start'))).toMatchObject({ ok: true });
+    await g.waitFor((v) => !!v.hand);
+    h.socket.disconnect();
+    await g.waitFor((v) => v.status === 'paused');
+    const back = await connect(base, inviteId, hostCookie);
+    expect((await back.waitFor((v) => v.status === 'running')).youAreHost).toBe(true);
+  });
+
+  it('grants no seat, cards, host controls or results to the admin cookie alone', async () => {
+    const { base } = await start();
+    const { inviteId } = await setupTable(base);
+    const admin = await adminLogin(base);
+    expect(await (await fetch(`${base}/api/tables/${inviteId}`, { headers: { cookie: admin } })).json()).toMatchObject({ seated: false });
+    expect((await fetch(`${base}/api/tables/${inviteId}/results`, { headers: { cookie: admin } })).status).toBe(403);
+    await expect(connect(base, inviteId, admin)).rejects.toThrow(/not-seated/);
+  });
+
+  it('throttles login attempts and rejects cross-site or non-JSON logins', async () => {
+    const { base } = await start(dbPath, { loginAttemptsPer15Min: 3 });
+    const crossSite = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify(ADMIN),
+    });
+    expect(crossSite.status).toBe(403);
+    const form = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `username=${ADMIN.username}&password=x`,
+    });
+    expect(form.status).toBe(415);
+
+    for (let i = 0; i < 3; i++) expect((await post(base, '/api/auth/login', { ...ADMIN, password: 'nope' })).status).toBe(401);
+    const blocked = await post(base, '/api/auth/login', ADMIN);
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('refuses to start without admin credentials', () => {
+    const base = { databasePath: ':memory:', allowedOrigins: [], cookieSecure: false, trustProxy: false, nextHandDelayMs: 30, clientDir: null };
+    for (const creds of [
+      { adminUsername: '', adminPassword: 'x' },
+      { adminUsername: 'admin', adminPassword: '' },
+      { adminUsername: '  ', adminPassword: '  ' },
+    ]) {
+      expect(() => createAppServer({ ...base, ...creds })).toThrow(/Missing required admin configuration/);
+    }
   });
 });

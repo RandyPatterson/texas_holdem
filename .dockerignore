@@ -8,3 +8,4 @@ docs
 **/*.ps1
 infra
 tests/azure-host-installer.Tests.sh
+.env

@@ -11,11 +11,34 @@ export interface ServerConfig {
   nextHandDelayMs: number;
   /** Directory with the built client, or null to serve the API only. */
   clientDir: string | null;
+  /** The single admin allowed to create tables. Required; there are no defaults. */
+  adminUsername: string;
+  adminPassword: string;
+}
+
+export class ConfigError extends Error {}
+
+/** Throws ConfigError unless both admin credentials are non-empty. Never includes their values. */
+export function requireAdminCredentials(username: unknown, password: unknown): { adminUsername: string; adminPassword: string } {
+  const missing = [
+    ['ADMIN_USERNAME', username],
+    ['ADMIN_PASSWORD', password],
+  ]
+    .filter(([, value]) => typeof value !== 'string' || value.trim() === '')
+    .map(([name]) => name);
+  if (missing.length) {
+    throw new ConfigError(
+      `Missing required admin configuration: ${missing.join(' and ')}. Set them in the server environment; ` +
+        'there are no default credentials.',
+    );
+  }
+  return { adminUsername: username as string, adminPassword: password as string };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const production = env.NODE_ENV === 'production';
   return {
+    ...requireAdminCredentials(env.ADMIN_USERNAME, env.ADMIN_PASSWORD),
     port: Number(env.PORT ?? 3001),
     databasePath: path.resolve(env.DATABASE_PATH ?? 'data/holdem.sqlite'),
     allowedOrigins: (env.ALLOWED_ORIGINS ?? (production ? '' : 'http://localhost:5173'))
