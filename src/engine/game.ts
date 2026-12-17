@@ -16,7 +16,7 @@ import { assertValidDeck } from './cards';
 import { compareRanks, evaluateHand, type HandRank } from './evaluator';
 
 /** Bump when the persisted TableState shape changes; add an upgrade step in upgradeState. */
-export const ENGINE_SCHEMA_VERSION = 3;
+export const ENGINE_SCHEMA_VERSION = 4;
 
 /** Largest stack any seat may hold, so rebuys cannot overflow safe integers. */
 export const MAX_STACK = 1_000_000_000;
@@ -25,9 +25,6 @@ export const MAX_STACK = 1_000_000_000;
 export const DEFAULT_TURN_SECONDS = 30;
 export const MIN_TURN_SECONDS = 10;
 export const MAX_TURN_SECONDS = 300;
-/** Default extra time, once per player per hand, if they are still disconnected when their time runs out. */
-export const DISCONNECT_GRACE_SECONDS = 30;
-export const MAX_GRACE_SECONDS = 300;
 
 export type EngineErrorCode = 'illegal' | 'forbidden' | 'invalid';
 
@@ -113,8 +110,6 @@ export interface HandState {
   actions: PublicActionRecord[];
   /** Deadline for a disconnected player to act (persisted; not enforced while they are connected). */
   turnClock?: TurnClock | null;
-  /** Players who already used their one disconnect grace period in this hand. */
-  graceUsedBy?: string[];
 }
 
 /** One turn's deadline. It belongs to that seat and turn only: any action makes it stale. */
@@ -123,7 +118,6 @@ export interface TurnClock {
   /** hand.actions.length when the turn began. */
   actionCount: number;
   deadline: string;
-  graceApplied: boolean;
 }
 
 export interface TableState {
@@ -173,6 +167,20 @@ export function upgradeState(raw: unknown, fromVersion: number): TableState {
     state.engineSchemaVersion = 3;
     fromVersion = 3;
   }
+  if (fromVersion === 3) {
+    // v4 removes the disconnect extra time ("grace"): drop its setting and per-hand bookkeeping.
+    const legacy = state as unknown as {
+      settings: Record<string, unknown>;
+      hand: (Record<string, unknown> & { turnClock?: Record<string, unknown> | null }) | null;
+    };
+    delete legacy.settings.graceSeconds;
+    if (legacy.hand) {
+      delete legacy.hand.graceUsedBy;
+      if (legacy.hand.turnClock) delete legacy.hand.turnClock.graceApplied;
+    }
+    state.engineSchemaVersion = 4;
+    fromVersion = 4;
+  }
   if (fromVersion !== ENGINE_SCHEMA_VERSION) {
     throw new Error(`Saved game uses engine schema ${fromVersion}; this server supports ${ENGINE_SCHEMA_VERSION}`);
   }
@@ -195,10 +203,6 @@ export function validateSettings(settings: TableSettings): void {
     (!Number.isSafeInteger(turnSeconds) || turnSeconds < MIN_TURN_SECONDS || turnSeconds > MAX_TURN_SECONDS)
   ) {
     throw new EngineError('invalid', `Turn time must be a whole number of seconds from ${MIN_TURN_SECONDS} to ${MAX_TURN_SECONDS}`);
-  }
-  const { graceSeconds } = settings;
-  if (graceSeconds !== undefined && (!Number.isSafeInteger(graceSeconds) || graceSeconds < 0 || graceSeconds > MAX_GRACE_SECONDS)) {
-    throw new EngineError('invalid', `Extra time must be a whole number of seconds from 0 to ${MAX_GRACE_SECONDS}`);
   }
   if (smallBlind >= bigBlind) throw new EngineError('invalid', 'Small blind must be less than big blind');
   if (startingStack > MAX_STACK) throw new EngineError('invalid', 'Starting stack is too large');
@@ -522,10 +526,6 @@ export function turnSecondsFor(state: TableState): number {
   return state.settings.turnSeconds ?? DEFAULT_TURN_SECONDS;
 }
 
-export function graceSecondsFor(state: TableState): number {
-  return state.settings.graceSeconds ?? DISCONNECT_GRACE_SECONDS;
-}
-
 /** The clock for the current turn, or null if none was started for it (an action makes it stale). */
 function currentClock(hand: HandState): TurnClock | null {
   const clock = hand.turnClock;
@@ -554,17 +554,16 @@ export function armTurnClock(state: TableState, connected: (playerId: string) =>
     seat: seat.seat,
     actionCount: hand.actions.length,
     deadline: addMs(now, turnSecondsFor(state) * secondMs),
-    graceApplied: false,
   };
   return next;
 }
 
 /**
- * At the deadline, if the player is still disconnected: the first time in a hand they get one
- * grace period; otherwise they are checked when that is free, else folded, and sat out from
- * future hands (they are dealt in again when they reconnect). A connected player is never timed out.
+ * At the deadline, if the player is still disconnected, they are checked when that is free,
+ * else folded, and sat out from future hands (they are dealt in again when they reconnect).
+ * A connected player is never timed out.
  */
-export function applyTurnTimeout(state: TableState, connected: (playerId: string) => boolean, now: string, secondMs = 1000): TableState {
+export function applyTurnTimeout(state: TableState, connected: (playerId: string) => boolean, now: string): TableState {
   const hand = state.hand;
   if (state.status !== 'running' || !hand) return state;
   const clock = currentClock(hand);
@@ -573,13 +572,6 @@ export function applyTurnTimeout(state: TableState, connected: (playerId: string
   if (connected(seat.playerId)) return state;
   const next = clone(state);
   const h = next.hand!;
-  const used = h.graceUsedBy ?? [];
-  const grace = graceSecondsFor(state);
-  if (grace > 0 && !used.includes(seat.playerId)) {
-    h.graceUsedBy = [...used, seat.playerId];
-    h.turnClock = { ...clock, deadline: addMs(clock.deadline, grace * secondMs), graceApplied: true };
-    return next;
-  }
   next.seats[clock.seat]!.sittingOut = 'disconnected';
   actForLeaver(next, h, clock.seat);
   h.turnClock = null;

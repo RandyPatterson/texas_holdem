@@ -136,14 +136,14 @@ export function projectPlayerView(
 
 
 /** The turn clock is shown only while it can run: the table is running and the player to act is away. */
-function clockView(state: TableState, connected: (playerId: string) => boolean): { turnDeadline: string | null; turnGraceApplied: boolean } {
+function clockView(state: TableState, connected: (playerId: string) => boolean): { turnDeadline: string | null } {
   const hand = state.hand!;
   const deadline = turnDeadline(state);
   const toAct = hand.toActSeat === null ? null : state.seats[hand.toActSeat];
   if (!deadline || state.status !== 'running' || !toAct || connected(toAct.playerId)) {
-    return { turnDeadline: null, turnGraceApplied: false };
+    return { turnDeadline: null };
   }
-  return { turnDeadline: deadline, turnGraceApplied: !!hand.turnClock?.graceApplied };
+  return { turnDeadline: deadline };
 }
 
 /** A completed hand as observers see it: who won what and with which hand type, but never hole cards. */

@@ -59,8 +59,6 @@ export interface TableSettings {
   allowRebuys?: boolean;
   /** Seconds a disconnected player has to act before being checked or folded (default 30). */
   turnSeconds?: number;
-  /** Extra seconds, once per player per hand, if still disconnected when time runs out (default 30; 0 = none). */
-  graceSeconds?: number;
 }
 
 export interface PublicActionRecord {
@@ -172,8 +170,6 @@ export interface HandView {
   bigBlindSeat: number;
   /** When the disconnected player to act will be checked or folded; null while they are connected. */
   turnDeadline: string | null;
-  /** That deadline already includes their one disconnect grace period for this hand. */
-  turnGraceApplied: boolean;
 }
 
 export interface PlayerView {

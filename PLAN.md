@@ -226,7 +226,7 @@ Replace preview limitations with predictable behavior during connection failures
 
 ### Implementation Steps
 
-1. Replace pause-on-every-disconnect with persisted turn deadlines and bounded grace periods. Decided 2026-12-16: the clock runs only while the player to act is disconnected; defaults are 30 seconds per turn plus one 30-second disconnect extension per player per hand, both configurable when creating the table.
+1. Replace pause-on-every-disconnect with persisted turn deadlines. Decided 2026-12-16: the clock runs only while the player to act is disconnected; 30 seconds per turn by default, configurable when creating the table. Decided 2026-12-17: no disconnect extension (grace period); the PRD's proposed extension is dropped.
 2. Automatically check when legal or otherwise fold on timeout; sit out players who remain disconnected for future hands.
 3. Ensure reconnects neither reset deadlines nor create multiple active controllers for one seat.
 4. Extend restart recovery to persisted timers: restore into a recovery pause and issue fresh deadlines only when the host resumes.
@@ -243,7 +243,7 @@ Replace preview limitations with predictable behavior during connection failures
 - Pass the PRD's complete verification and release gates.
 - Restore every committed action across injected failures without duplicate chips, payouts, or rebuys.
 - A player reconnects to the current authorized view within five seconds of successful connection on a stable network.
-- Disconnected players time out correctly, and grace cannot be renewed indefinitely.
+- Disconnected players time out correctly, and time to act cannot be renewed by reconnecting.
 - A server restart does not immediately apply expired turn timers before host-controlled resume.
 - Restore a backed-up database into a clean server instance and recover saved results and the backed-up game state.
 - Meet the proposed 500 ms p95 action-delivery target at three nine-player tables under the PRD's network conditions, or explicitly revise the target before release.
@@ -256,10 +256,10 @@ Steps 1–4 (turn clock and recovery) implemented 2026-12-16; steps 5–10 not s
 Evidence so far (exit-gate items 4 and 5):
 
 - The clock starts only when the player to act is disconnected, is persisted with the hand, and is never reset by reconnecting or dropping again in the same turn; any action ends that turn's clock (`tests/turnClock.test.ts`).
-- At the deadline a still-disconnected player gets the table's extra time once per hand (none when it is 0), then is checked when free or folded and sat out; a connected player is never timed out; a second turn in the same hand gets no second grace.
-- Over sockets, with time scaled down: a disconnect no longer pauses play; the disconnected player was checked after the turn time plus grace, sat out, and dealt back in on reconnect.
+- At the deadline a still-disconnected player is checked when free or folded and sat out; a connected player is never timed out; saved tables from schema 3 are upgraded to schema 4 with the removed extra-time fields dropped.
+- Over sockets, with time scaled down: a disconnect no longer pauses play; the disconnected player was checked after the turn time, sat out, and dealt back in on reconnect.
 - Restart: a deadline that passed while the server was down was not applied (only the recovery pause was committed); the host's resume issued a fresh deadline.
-- Browser (headless Edge, real time, 10-second turn): the countdown, seat badge and "extra time included" message appeared; the player was checked after 10 + 30 seconds, then after a fresh 10 seconds on the flop without a second grace, and shown as sitting out.
+- Browser (headless Edge, real time, 10-second turn; run before the extra time was removed on 2026-12-17): the countdown and seat badge appeared, the player was checked automatically on each turn, and shown as sitting out.
 - All 115 automated tests pass; the build is clean.
 
 Conventions decided 2026-12-16: connected players have no turn clock; disconnect pauses are removed (a legacy disconnect-paused table still resumes when everyone is back); the host can resume a restart pause without waiting for anyone to reconnect.
@@ -269,7 +269,7 @@ Conventions decided 2026-12-16: connected players have no turn clock; disconnect
 1. Complete each phase's exit gate before enabling the additional behaviors of the next phase.
 2. Introduce schema migrations alongside each data-model change; preserve earlier saved results.
 3. Keep automated checks from previous phases running as regression coverage.
-4. Review proposed policies before their implementing phase: button/reveal behavior in phases 1-2, and timeout/grace behavior in phase 4.
+4. Review proposed policies before their implementing phase: button/reveal behavior in phases 1-2, and timeout behavior in phase 4.
 5. Select hosting and budget before the first hosted preview; set delivery dates after the phase 1 implementation effort is understood.
 
 No phase introduces real-money play, tournaments, AI opponents, chat, native apps, or horizontally scaled infrastructure. Any such feature requires a separate scope decision.

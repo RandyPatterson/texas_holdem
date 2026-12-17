@@ -196,15 +196,13 @@ Everything here is enforced by the server; the buttons only send requests.
   limit. When it's the turn of a player who is disconnected (or who drops during their turn), a clock starts: the
   table's **time to act when disconnected**, chosen by the host at creation (default 30 seconds, 10–300). Everyone sees
   "Ben is disconnected: checked or folded automatically in 23s" and a ⏱ badge on the seat. If the time runs out
-  while they're still away, they get the table's **extra time once per hand** (default 30 seconds, 0–300, also set at
-  creation; 0 means none); after that they're checked if that's free,
-  otherwise folded, and sat out from the next hands (dealt back in automatically when they reconnect). Reconnecting
-  stops the clock but never resets it: dropping again in the same turn continues the same deadline, so time can't be
-  renewed indefinitely. The deadline and grace use are saved with the hand. Between hands nobody is waited for: a
-  disconnected player is sat out at the next deal.
+  while they're still away, they're checked if that's free, otherwise folded, and sat out from the next hands (dealt
+  back in automatically when they reconnect). There is no extra time. Reconnecting stops the clock but never resets
+  it: dropping again in the same turn continues the same deadline, so time can't be renewed. The deadline is saved
+  with the hand. Between hands nobody is waited for: a disconnected player is sat out at the next deal.
 - **Restart:** unfinished games load into a "restored after restart" pause; deadlines that passed while the server
   was down are not applied. The host resumes (whoever is connected), and disconnected players then get a fresh
-  deadline. Older engine snapshots are upgraded explicitly (schema 1 → 2 → 3); unknown versions fail safely instead of
+  deadline. Older engine snapshots are upgraded explicitly (schema 1 → 2 → 3 → 4); unknown versions fail safely instead of
   being replaced. Phase 1 tables keep their two seats; new tables have nine.
 - **Session end:** the host can end immediately between hands or after the current hand. Final results (initial
   allocation, rebuys, closing stack, net) must sum to zero.

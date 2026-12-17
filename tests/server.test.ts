@@ -1196,8 +1196,8 @@ describe('host removing a player over sockets', () => {
 });
 
 describe('turn clock over sockets', () => {
-  it('times out a disconnected player after their time plus one grace, sits them out, and deals them back in on return', async () => {
-    // 1 "second" = 5 ms: a 10-second turn is 50 ms, the 30-second grace 150 ms.
+  it('times out a disconnected player at their deadline, sits them out, and deals them back in on return', async () => {
+    // 1 "second" = 5 ms: a 10-second turn is 50 ms.
     const { base } = await start(dbPath, { secondMs: 5 });
     const { inviteId, hostCookie, guestCookie } = await setupTable(base, { startingStack: 1000, smallBlind: 10, bigBlind: 20, turnSeconds: 10 });
     const h = await connect(base, inviteId, hostCookie);
@@ -1210,13 +1210,13 @@ describe('turn clock over sockets', () => {
     const calledAt = Date.now();
     expect(await h.send(player('call'))).toMatchObject({ ok: true });
 
-    // Their first turn uses the grace (about 200 ms in all), then they are checked (free as the big blind).
+    // After their turn time (about 50 ms) they are checked (free as the big blind).
     const checked = await h.waitFor((v) => v.hand?.actions.some((a) => a.seat === guestSeat && a.action === 'check') ?? false);
-    expect(Date.now() - calledAt).toBeGreaterThanOrEqual(190);
+    expect(Date.now() - calledAt).toBeGreaterThanOrEqual(45);
     expect(checked.status).toBe('running');
     expect(checked.seats[guestSeat]!.sittingOut).toBe('disconnected');
 
-    // Play continues: the host checks; any later turns of the guest time out without another grace.
+    // Play continues: the host checks; the guest's later turns time out the same way.
     for (let i = 0; i < 20 && h.latest().handsCompleted < 1; i++) {
       const v = await h.waitFor((x) => x.handsCompleted >= 1 || !!x.legalActions);
       if (v.legalActions) await h.send(player(v.legalActions.canCheck ? 'check' : 'call'));
@@ -1242,7 +1242,7 @@ describe('turn clock over sockets', () => {
     const clocked = await h.waitFor((v) => !!v.hand?.turnDeadline);
     const version = clocked.version;
     await stop(server);
-    await new Promise((r) => setTimeout(r, 300)); // long past the deadline, grace included
+    await new Promise((r) => setTimeout(r, 300)); // long past the deadline
     ({ base, server } = await start(dbPath, { secondMs: 5 }));
     h = await connect(base, inviteId, hostCookie);
     await new Promise((r) => setTimeout(r, 100));

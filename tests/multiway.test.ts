@@ -260,7 +260,7 @@ describe('saved state upgrade', () => {
     for (const p of v1.hand.players) delete p.actedBetLevel;
     for (const key of ['pauseRequested', 'rebuys', 'departed']) delete v1[key];
     const upgraded = upgradeState(v1, 1);
-    expect(upgraded.engineSchemaVersion).toBe(3);
+    expect(upgraded.engineSchemaVersion).toBe(4);
     expect(upgraded).toMatchObject({ pauseRequested: false, rebuys: [], departed: [] });
     expect(legalActionsFor(upgraded, id(1))).toMatchObject({ canCheck: true, raise: { min: 20, max: 1000 } });
     expect(() => upgradeState(v1, 99)).toThrow(/schema 99/);

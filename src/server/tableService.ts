@@ -10,7 +10,6 @@ import {
   createTable,
   decideRebuy,
   DEFAULT_TURN_SECONDS,
-  DISCONNECT_GRACE_SECONDS,
   ENGINE_SCHEMA_VERSION,
   EngineError,
   leaveTable,
@@ -710,7 +709,7 @@ export class TableService {
       const at = this.states.get(tableId);
       if (!at) return;
       this.runSystem(tableId, `timeout-${at.version}`, 'timeout', (s) =>
-        applyTurnTimeout(s, connected, this.now().toISOString(), secondMs),
+        applyTurnTimeout(s, connected, this.now().toISOString()),
       );
       // Fired a little early, so nothing changed: wait for the rest of the deadline.
       if (this.states.get(tableId) === at) this.syncTurnClock(tableId);
@@ -982,14 +981,13 @@ function parseSettings(raw: unknown): TableSettings {
   if (r.allowRebuys !== undefined && typeof r.allowRebuys !== 'boolean') {
     throw new RequestError(400, 'allowRebuys must be true or false');
   }
-  for (const key of ['turnSeconds', 'graceSeconds'] as const) {
-    if (r[key] !== undefined && !Number.isSafeInteger(r[key])) throw new RequestError(400, `${key} must be a whole number of seconds`);
+  if (r.turnSeconds !== undefined && !Number.isSafeInteger(r.turnSeconds)) {
+    throw new RequestError(400, 'turnSeconds must be a whole number of seconds');
   }
   // Off unless the host explicitly turns it on; the engine validates the turn time's range.
   return {
     ...(numbers as Pick<TableSettings, 'startingStack' | 'smallBlind' | 'bigBlind'>),
     allowRebuys: r.allowRebuys === true,
     turnSeconds: (r.turnSeconds as number | undefined) ?? DEFAULT_TURN_SECONDS,
-    graceSeconds: (r.graceSeconds as number | undefined) ?? DISCONNECT_GRACE_SECONDS,
   };
 }

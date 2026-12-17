@@ -208,8 +208,8 @@ export function createAppServer(options: Options): AppServer {
     if (!admins.validate(adminToken(req))) {
       throw new RequestError(401, 'Admin login required to create a table. Your session may have expired; please log in again.');
     }
-    const { hostName, startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds, graceSeconds } = req.body ?? {};
-    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds, graceSeconds });
+    const { hostName, startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds } = req.body ?? {};
+    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds });
     setSeatCookie(res, inviteId, credential);
     res.status(201).json({ inviteId });
   });

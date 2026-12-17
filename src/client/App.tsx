@@ -346,7 +346,6 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
   const [bigBlind, setBigBlind] = useState(10);
   const [allowRebuys, setAllowRebuys] = useState(false);
   const [turnSeconds, setTurnSeconds] = useState(30);
-  const [graceSeconds, setGraceSeconds] = useState(30);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -356,13 +355,10 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
     if (!Number.isInteger(turnSeconds) || turnSeconds < 10 || turnSeconds > 300) {
       return setError('Turn time must be a whole number from 10 to 300 seconds.');
     }
-    if (!Number.isInteger(graceSeconds) || graceSeconds < 0 || graceSeconds > 300) {
-      return setError('Extra time must be a whole number from 0 to 300 seconds.');
-    }
     setBusy(true);
     setError(null);
     try {
-      const { inviteId } = await api.createTable(name, { startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds, graceSeconds });
+      const { inviteId } = await api.createTable(name, { startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds });
       navigate(`/t/${inviteId}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return onSessionExpired();
@@ -392,9 +388,8 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
           </label>
           <span id="turn-seconds-tip" role="tooltip" className="tooltip">
             Only applies when the player whose turn it is has lost their connection; connected players have no clock. When
-            it runs out they get the extra time below once per hand, then they're checked if that's free, otherwise folded,
-            and sat out until they reconnect. Reconnecting stops the clock but doesn't reset it. 10 to 300 seconds; can't be
-            changed later.
+            it runs out they're checked if that's free, otherwise folded, and sat out until they reconnect. Reconnecting
+            stops the clock but doesn't reset it. 10 to 300 seconds; can't be changed later.
           </span>
         </span>
         <input
@@ -408,30 +403,6 @@ function CreateTablePage({ onSessionExpired }: { onSessionExpired: () => void })
           aria-describedby="turn-seconds-tip"
           value={Number.isNaN(turnSeconds) ? '' : turnSeconds}
           onChange={(e) => setTurnSeconds(e.target.valueAsNumber)}
-        />
-      </div>
-      <div className="field">
-        <span className="tooltip-wrap setting-tip">
-          <label htmlFor="grace-seconds">
-            Extra time once per hand (seconds) <span className="info-dot" aria-hidden="true">ⓘ</span>
-          </label>
-          <span id="grace-seconds-tip" role="tooltip" className="tooltip">
-            If a disconnected player's time runs out, they get this much more time once in each hand before they're
-            checked or folded, to allow for a quick reconnect. 0 means no extra time. 0 to 300 seconds; can't be changed
-            later.
-          </span>
-        </span>
-        <input
-          id="grace-seconds"
-          type="number"
-          inputMode="numeric"
-          min={0}
-          max={300}
-          step={1}
-          required
-          aria-describedby="grace-seconds-tip"
-          value={Number.isNaN(graceSeconds) ? '' : graceSeconds}
-          onChange={(e) => setGraceSeconds(e.target.valueAsNumber)}
         />
       </div>
       <div className="field checkbox-field">
@@ -501,7 +472,7 @@ function TablePage({ invite }: { invite: string }) {
       <h1>Join the table</h1>
       <p className="muted">
         Blinds {info.settings.smallBlind}/{info.settings.bigBlind} · starting stack{' '}
-        {info.settings.startingStack.toLocaleString()} play chips · {info.settings.allowRebuys ? 'rebuys allowed' : 'no rebuys'} · {info.settings.turnSeconds ?? 30}s to act if disconnected (+{info.settings.graceSeconds ?? 30}s once per hand)
+        {info.settings.startingStack.toLocaleString()} play chips · {info.settings.allowRebuys ? 'rebuys allowed' : 'no rebuys'} · {info.settings.turnSeconds ?? 30}s to act if disconnected
       </p>
       {info.status !== 'waiting' && (
         <p className="banner" role="status">
@@ -718,7 +689,7 @@ function WaitingFor({ view }: { view: PlayerView }) {
         ? 'Waiting for the next deal…'
         : secondsLeft === null
           ? `Waiting for ${name}…`
-          : `${name} is disconnected: checked or folded automatically in ${secondsLeft}s${view.hand!.turnGraceApplied ? ' (extra time included)' : ''}.`}
+          : `${name} is disconnected: checked or folded automatically in ${secondsLeft}s.`}
     </p>
   );
 }
