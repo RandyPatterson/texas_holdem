@@ -31,6 +31,8 @@ type Options = Pick<
   loginAttemptsPer15Min?: number;
   /** Absolute admin session lifetime. Defaults to 12 hours (overridable for tests). */
   adminSessionMs?: number;
+  /** Milliseconds per second of turn time; tests shrink it. Defaults to 1000. */
+  secondMs?: number;
 };
 
 /** Simple fixed-window limiter keyed by client address. */
@@ -57,7 +59,7 @@ export function createAppServer(options: Options): AppServer {
   const sweepAdmins = setInterval(() => admins.sweep(), 10 * 60 * 1000);
   sweepAdmins.unref();
   const db = openDatabase(options.databasePath);
-  const service = new TableService(db, { nextHandDelayMs: options.nextHandDelayMs, log });
+  const service = new TableService(db, { nextHandDelayMs: options.nextHandDelayMs, secondMs: options.secondMs, log });
   service.recoverAfterRestart();
   // Purges ended tables older than 24 hours at startup, then hourly; stopped by service.close().
   service.startCleanup(options.cleanupIntervalMs ?? 60 * 60 * 1000);
@@ -206,8 +208,8 @@ export function createAppServer(options: Options): AppServer {
     if (!admins.validate(adminToken(req))) {
       throw new RequestError(401, 'Admin login required to create a table. Your session may have expired; please log in again.');
     }
-    const { hostName, startingStack, smallBlind, bigBlind, allowRebuys } = req.body ?? {};
-    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind, allowRebuys });
+    const { hostName, startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds, graceSeconds } = req.body ?? {};
+    const { inviteId, credential } = service.createTable(hostName, { startingStack, smallBlind, bigBlind, allowRebuys, turnSeconds, graceSeconds });
     setSeatCookie(res, inviteId, credential);
     res.status(201).json({ inviteId });
   });

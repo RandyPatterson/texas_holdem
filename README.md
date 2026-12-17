@@ -3,10 +3,10 @@
 Private, play-money, no-limit Texas Hold'em for friends, played from phone and laptop browsers.
 See [PRD.md](./PRD.md) for requirements and [PLAN.md](./PLAN.md) for the phased plan.
 
-**Current scope: Phase 3 — complete friends session (implemented 2026-12-16, awaiting approval).** Players join
+**Current scope: Phase 3 — complete friends session (complete, approved 2026-12-16).** Players join
 mid-session, sit out and return, leave with their balance recorded, and rebuy with host approval; the host can pause
 after a hand; hand history and session results stay available to the table's players. Phases 1 (heads-up) and 2
-(2–9 player multiway play with side pots) were approved 2026-12-14.
+(2–9 player multiway play with side pots) were approved 2026-12-14. Phase 4 is in progress: disconnected players now have a turn clock instead of pausing the table.
 
 ## Screenshots
 
@@ -133,9 +133,8 @@ Everything here is enforced by the server; the buttons only send requests.
   player's committed chips stay in the pot, they're checked when free and folded otherwise on their turns (never out
   of turn), and they're removed when the hand ends, so they can still win it. Their closing chips are recorded, open
   rebuy requests are cancelled, and the results mark them "(removed)". The removed player sees "The host removed you
-  from this table" with their results and history; that browser can't take a new seat. Removing a disconnected
-  player also lets a hand that was paused waiting for them continue. (With no accounts, someone could still rejoin
-  under a new name from another browser or after clearing cookies.)
+  from this table" with their results and history; that browser can't take a new seat. (With no accounts, someone
+  could still rejoin under a new name from another browser or after clearing cookies.)
 - **Dealer and blinds:** the button moves clockwise from its last seat to the next seat being dealt in, skipping
   empty, sitting-out, leaving and zero-chip seats; the blinds follow the same rule (no dead button).
 - **Rebuys (optional, off by default):** when creating a table the host chooses **Allow rebuys** (hover the ⓘ for
@@ -193,12 +192,19 @@ Everything here is enforced by the server; the buttons only send requests.
   mucked: the server never sends those cards to anyone else, and the table and history just say they mucked. The setting
   is per player, private (others never see it), saved with the table, and can be changed at any time. Folded hands and
   the winner of an uncontested pot are never revealed. Each player can still see their own cards from the last hand.
-- **Disconnects:** when a player still contesting the current hand disconnects, the table pauses and shows who it
-  is waiting for. Play resumes automatically as soon as every such player is connected again. Between hands nobody
-  is waited for: a disconnected player is sat out at the next deal (see Session management). There is no turn timer
-  yet (phase 4), so a player who never returns mid-hand leaves the table paused.
-- **Restart:** unfinished games load into a "restored after restart" pause; the host resumes.
-  Older engine snapshots are upgraded explicitly (schema 1 → 2 → 3); unknown versions fail safely instead of
+- **Disconnects and the turn clock (phase 4):** a disconnect never pauses the table. Connected players have no time
+  limit. When it's the turn of a player who is disconnected (or who drops during their turn), a clock starts: the
+  table's **time to act when disconnected**, chosen by the host at creation (default 30 seconds, 10–300). Everyone sees
+  "Ben is disconnected: checked or folded automatically in 23s" and a ⏱ badge on the seat. If the time runs out
+  while they're still away, they get the table's **extra time once per hand** (default 30 seconds, 0–300, also set at
+  creation; 0 means none); after that they're checked if that's free,
+  otherwise folded, and sat out from the next hands (dealt back in automatically when they reconnect). Reconnecting
+  stops the clock but never resets it: dropping again in the same turn continues the same deadline, so time can't be
+  renewed indefinitely. The deadline and grace use are saved with the hand. Between hands nobody is waited for: a
+  disconnected player is sat out at the next deal.
+- **Restart:** unfinished games load into a "restored after restart" pause; deadlines that passed while the server
+  was down are not applied. The host resumes (whoever is connected), and disconnected players then get a fresh
+  deadline. Older engine snapshots are upgraded explicitly (schema 1 → 2 → 3); unknown versions fail safely instead of
   being replaced. Phase 1 tables keep their two seats; new tables have nine.
 - **Session end:** the host can end immediately between hands or after the current hand. Final results (initial
   allocation, rebuys, closing stack, net) must sum to zero.
@@ -246,4 +252,4 @@ Everything here is enforced by the server; the buttons only send requests.
 ### Intentional limits (see PLAN.md)
 
 Blinds stay fixed for the session; no host transfer, cross-device seat recovery, public history, or CSV export;
-no turn timers yet (phase 4), so a disconnect mid-hand still pauses the table until the player returns.
+connected players have no turn clock.

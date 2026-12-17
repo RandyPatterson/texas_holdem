@@ -28,7 +28,7 @@ afterEach(async () => {
 
 const ADMIN = { username: 'admin', password: 'correct horse battery staple' };
 
-type StartExtra = { commandsPer5s?: number; loginAttemptsPer15Min?: number; adminSessionMs?: number };
+type StartExtra = { commandsPer5s?: number; loginAttemptsPer15Min?: number; adminSessionMs?: number; secondMs?: number };
 
 async function start(file = dbPath, extra: StartExtra = {}): Promise<{ server: AppServer; base: string }> {
   const server = createAppServer({
@@ -312,7 +312,7 @@ describe('heads-up game over sockets', () => {
     expect(count.n).toBe(1);
   });
 
-  it('pauses on disconnect, restores the same seat, and resumes automatically on reconnect', async () => {
+  it('keeps playing through a disconnect and restores the same seat and cards on reconnect', async () => {
     const { base } = await start();
     const { inviteId, hostCookie, guestCookie } = await setupTable(base);
     const h = await connect(base, inviteId, hostCookie);
@@ -322,20 +322,19 @@ describe('heads-up game over sockets', () => {
     const cards = before.seats[before.youSeat]!.holeCards;
 
     g.socket.disconnect();
-    const paused = await h.waitFor((v) => v.status === 'paused');
-    expect(paused.pauseReason).toBe('disconnect');
-    expect(paused.seats[1]!.connected).toBe(false);
-    expect(paused.notice).toMatch(/waiting for Guest to reconnect.*resumes automatically/);
-    expect(await h.send(host('resume'))).toMatchObject({ ok: false, error: expect.stringMatching(/Guest/) });
+    const away = await h.waitFor((v) => v.seats[before.youSeat]?.connected === false);
+    expect(away).toMatchObject({ status: 'running', notice: null });
+    // The host acts; it becomes the disconnected guest's turn, and their clock starts.
+    expect(await h.send(player('call'))).toMatchObject({ ok: true });
+    const clocked = await h.waitFor((v) => !!v.hand?.turnDeadline);
+    expect(Date.parse(clocked.hand!.turnDeadline!) - Date.now()).toBeGreaterThan(20_000);
 
     g = await connect(base, inviteId, guestCookie);
     expect(g.latest().youSeat).toBe(before.youSeat);
     expect(g.latest().seats[g.latest().youSeat]!.holeCards).toEqual(cards);
-    // No host action needed: play continues as soon as everyone is back.
-    const resumed = await h.waitFor((v) => v.status === 'running');
-    expect(resumed.notice).toBeNull();
-    await g.waitFor((v) => v.status === 'running');
-    expect(await h.send(player('call'))).toMatchObject({ ok: true });
+    // Back in time: no clock is shown or enforced while they are connected.
+    await h.waitFor((v) => v.seats[before.youSeat]!.connected && v.hand!.turnDeadline === null);
+    expect(await g.send(player('check'))).toMatchObject({ ok: true });
   });
 
   it('keeps a restart pause until the host resumes', async () => {
@@ -776,9 +775,9 @@ describe('admin authentication', () => {
     expect(await h.send(host('start'))).toMatchObject({ ok: true });
     await g.waitFor((v) => !!v.hand);
     h.socket.disconnect();
-    await g.waitFor((v) => v.status === 'paused');
+    await g.waitFor((v) => v.seats.some((s) => s?.isHost && !s.connected));
     const back = await connect(base, inviteId, hostCookie);
-    expect((await back.waitFor((v) => v.status === 'running')).youAreHost).toBe(true);
+    expect((await back.waitFor((v) => v.status === 'running' && v.seats[v.youSeat]!.connected)).youAreHost).toBe(true);
   });
 
   it('grants no seat, cards, host controls or results to the admin cookie alone', async () => {
@@ -970,7 +969,7 @@ describe('admin table management', () => {
     expect((await remove(base, inviteId, admin)).status).toBe(404);
   });
 
-  it('deletes a paused table with an unfinished hand, but refuses ended tables', async () => {
+  it('deletes a table with an unfinished hand, but refuses ended tables', async () => {
     const { base, server } = await start();
     const paused = await setupTable(base);
     const h = await connect(base, paused.inviteId, paused.hostCookie);
@@ -980,7 +979,8 @@ describe('admin table management', () => {
     h.socket.disconnect();
     g.socket.disconnect();
     const admin = await adminLogin(base);
-    await until(async () => (await row(base, admin, paused.inviteId))?.status === 'paused' && (await row(base, admin, paused.inviteId))!.canDelete);
+    await until(async () => !!(await row(base, admin, paused.inviteId))?.canDelete);
+    expect((await row(base, admin, paused.inviteId))!.status).toBe('running'); // the hand is still unfinished
     expect((await remove(base, paused.inviteId, admin)).status).toBe(204);
     expect(rowsFor(server, paused.inviteId)).toBe(0);
 
@@ -1159,7 +1159,7 @@ describe('friends session over sockets', () => {
 });
 
 describe('host removing a player over sockets', () => {
-  it('unsticks a hand paused for a disconnected player, then locks that browser out but keeps its results', async () => {
+  it('removes a disconnected player mid-hand, then locks that browser out but keeps its results', async () => {
     const { base } = await start();
     const { inviteId, hostCookie, guestCookie } = await setupTable(base);
     const h = await connect(base, inviteId, hostCookie);
@@ -1173,9 +1173,8 @@ describe('host removing a player over sockets', () => {
     });
 
     g.socket.disconnect();
-    await h.waitFor((v) => v.status === 'paused' && v.pauseReason === 'disconnect');
+    await h.waitFor((v) => v.seats.some((s) => s?.playerId === guestId && !s.connected));
     expect(await h.send({ kind: 'removePlayer', playerId: guestId })).toMatchObject({ ok: true });
-    await h.waitFor((v) => v.status === 'running');
     // The host plays on; the guest is checked or folded by the rules, the hand ends, and their seat is freed.
     for (let i = 0; i < 10 && h.latest().hand; i++) {
       const legal = (await h.waitFor((v) => !v.hand || !!v.legalActions)).legalActions;
@@ -1193,5 +1192,68 @@ describe('host removing a player over sockets', () => {
     const results = (await (await fetch(`${base}/api/tables/${inviteId}/results`, { headers: { cookie: guestCookie } })).json()) as ResultsResponse;
     expect(results.totals.find((t) => t.playerId === guestId)).toMatchObject({ left: true, removed: true });
     expect(results.totals.reduce((sum, t) => sum + t.netResult, 0)).toBe(0);
+  });
+});
+
+describe('turn clock over sockets', () => {
+  it('times out a disconnected player after their time plus one grace, sits them out, and deals them back in on return', async () => {
+    // 1 "second" = 5 ms: a 10-second turn is 50 ms, the 30-second grace 150 ms.
+    const { base } = await start(dbPath, { secondMs: 5 });
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base, { startingStack: 1000, smallBlind: 10, bigBlind: 20, turnSeconds: 10 });
+    const h = await connect(base, inviteId, hostCookie);
+    let g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    const first = await h.waitFor((v) => !!v.legalActions);
+    const guestSeat = first.seats.findIndex((s) => s && !s.isYou);
+    g.socket.disconnect();
+    await h.waitFor((v) => !v.seats[guestSeat]!.connected);
+    const calledAt = Date.now();
+    expect(await h.send(player('call'))).toMatchObject({ ok: true });
+
+    // Their first turn uses the grace (about 200 ms in all), then they are checked (free as the big blind).
+    const checked = await h.waitFor((v) => v.hand?.actions.some((a) => a.seat === guestSeat && a.action === 'check') ?? false);
+    expect(Date.now() - calledAt).toBeGreaterThanOrEqual(190);
+    expect(checked.status).toBe('running');
+    expect(checked.seats[guestSeat]!.sittingOut).toBe('disconnected');
+
+    // Play continues: the host checks; any later turns of the guest time out without another grace.
+    for (let i = 0; i < 20 && h.latest().handsCompleted < 1; i++) {
+      const v = await h.waitFor((x) => x.handsCompleted >= 1 || !!x.legalActions);
+      if (v.legalActions) await h.send(player(v.legalActions.canCheck ? 'check' : 'call'));
+    }
+    const done = await h.waitFor((v) => v.handsCompleted === 1);
+    expect(done.status).toBe('running');
+    expect(done.waitingForPlayers).toBe(true); // the guest sits out, so no hand 2 yet
+
+    g = await connect(base, inviteId, guestCookie);
+    await g.waitFor((v) => v.seats[v.youSeat]!.sittingOut === null);
+    expect((await g.waitFor((v) => v.hand?.handNumber === 2)).seats[guestSeat]!.inHand).toBe(true);
+  });
+
+  it('does not apply an overdue deadline after a restart; the host resume starts a fresh one', async () => {
+    let { base, server } = await start(dbPath, { secondMs: 5 });
+    const { inviteId, hostCookie, guestCookie } = await setupTable(base, { startingStack: 1000, smallBlind: 10, bigBlind: 20, turnSeconds: 10 });
+    let h = await connect(base, inviteId, hostCookie);
+    const g = await connect(base, inviteId, guestCookie);
+    await h.send(host('start'));
+    await h.waitFor((v) => !!v.legalActions);
+    g.socket.disconnect();
+    await h.send(player('call'));
+    const clocked = await h.waitFor((v) => !!v.hand?.turnDeadline);
+    const version = clocked.version;
+    await stop(server);
+    await new Promise((r) => setTimeout(r, 300)); // long past the deadline, grace included
+    ({ base, server } = await start(dbPath, { secondMs: 5 }));
+    h = await connect(base, inviteId, hostCookie);
+    await new Promise((r) => setTimeout(r, 100));
+    const restored = h.latest();
+    expect(restored).toMatchObject({ status: 'paused', pauseReason: 'restart' });
+    expect(restored.hand!.actions.length).toBe(clocked.hand!.actions.length); // nothing was applied
+    expect(restored.version).toBe(version + 1); // only the restart pause
+
+    const resumedAt = Date.now();
+    expect(await h.send(host('resume'))).toMatchObject({ ok: true });
+    const fresh = await h.waitFor((v) => v.status === 'running' && !!v.hand?.turnDeadline);
+    expect(Date.parse(fresh.hand!.turnDeadline!)).toBeGreaterThanOrEqual(resumedAt + 40);
   });
 });

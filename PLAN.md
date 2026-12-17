@@ -12,8 +12,8 @@ This is a proposed implementation sequence for `PRD.md`. Early phases are contro
 | --- | --- | --- | --- |
 | 1. Basic heads-up game | **Complete** (approved 2026-12-14) | Two friends play complete hands and see saved results. | Server-authoritative play, private cards, core rules, SQLite. |
 | 2. Full multiplayer table | **Complete** (approved 2026-12-14) | Three to nine friends play correctly with unequal stacks. | Multiway betting, side pots, short all-ins, nine-seat layout. |
-| 3. Complete friends session | **Implemented** (2026-12-16, awaiting approval) | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
-| 4. Resilient hosted release | Not started | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
+| 3. Complete friends session | **Complete** (approved 2026-12-16) | Players join between hands, sit out, rebuy, and review the evening's results. | Seat lifecycle, host controls, accounting, history UI. |
+| 4. Resilient hosted release | **In progress** (steps 1–4 implemented 2026-12-16) | Games tolerate unreliable connections, restarts, and duplicate actions. | Automated timeouts, failure recovery hardening, backups, operational readiness. |
 
 ### Foundations That Are Not Deferred
 
@@ -153,7 +153,7 @@ Conventions decided 2026-12-14: simple moving button with no dead button; the pr
 
 ## Phase 3: Session Management and Saved Results
 
-**Status: Implemented 2026-12-16 — awaiting approval.** See [Phase 3 Completion Record](#phase-3-completion-record).
+**Status: Complete — approved 2026-12-16.** See [Phase 3 Completion Record](#phase-3-completion-record).
 
 Depends on: phase 2.
 
@@ -190,7 +190,7 @@ Support an evening of casual poker, not just a fixed group playing consecutive h
 
 ### Phase 3 Completion Record
 
-Implemented 2026-12-16; awaiting approval. Behavior is documented under "Session management (Phase 3)" in [README.md](./README.md).
+Approved 2026-12-16. Behavior is documented under "Session management (Phase 3)" in [README.md](./README.md).
 
 Exit gate evidence:
 
@@ -226,7 +226,7 @@ Replace preview limitations with predictable behavior during connection failures
 
 ### Implementation Steps
 
-1. Replace pause-on-every-disconnect with persisted turn deadlines and bounded grace periods. Proposed defaults remain 2 minute per turn plus one 30-second disconnect extension per player per hand. make these configurable when creating table
+1. Replace pause-on-every-disconnect with persisted turn deadlines and bounded grace periods. Decided 2026-12-16: the clock runs only while the player to act is disconnected; defaults are 30 seconds per turn plus one 30-second disconnect extension per player per hand, both configurable when creating the table.
 2. Automatically check when legal or otherwise fold on timeout; sit out players who remain disconnected for future hands.
 3. Ensure reconnects neither reset deadlines nor create multiple active controllers for one seat.
 4. Extend restart recovery to persisted timers: restore into a recovery pause and issue fresh deadlines only when the host resumes.
@@ -248,6 +248,21 @@ Replace preview limitations with predictable behavior during connection failures
 - Restore a backed-up database into a clean server instance and recover saved results and the backed-up game state.
 - Meet the proposed 500 ms p95 action-delivery target at three nine-player tables under the PRD's network conditions, or explicitly revise the target before release.
 - Complete a 50-hand session with 2-9 friends on mixed phone/laptop browsers, including rebuys and a controlled reconnect.
+
+### Phase 4 Progress Record
+
+Steps 1–4 (turn clock and recovery) implemented 2026-12-16; steps 5–10 not started. Behavior is documented under "Disconnects and the turn clock" in [README.md](./README.md).
+
+Evidence so far (exit-gate items 4 and 5):
+
+- The clock starts only when the player to act is disconnected, is persisted with the hand, and is never reset by reconnecting or dropping again in the same turn; any action ends that turn's clock (`tests/turnClock.test.ts`).
+- At the deadline a still-disconnected player gets the table's extra time once per hand (none when it is 0), then is checked when free or folded and sat out; a connected player is never timed out; a second turn in the same hand gets no second grace.
+- Over sockets, with time scaled down: a disconnect no longer pauses play; the disconnected player was checked after the turn time plus grace, sat out, and dealt back in on reconnect.
+- Restart: a deadline that passed while the server was down was not applied (only the recovery pause was committed); the host's resume issued a fresh deadline.
+- Browser (headless Edge, real time, 10-second turn): the countdown, seat badge and "extra time included" message appeared; the player was checked after 10 + 30 seconds, then after a fresh 10 seconds on the flop without a second grace, and shown as sitting out.
+- All 115 automated tests pass; the build is clean.
+
+Conventions decided 2026-12-16: connected players have no turn clock; disconnect pauses are removed (a legacy disconnect-paused table still resumes when everyone is back); the host can resume a restart pause without waiting for anyone to reconnect.
 
 ## Delivery Sequence and Scope Control
 

@@ -21,6 +21,14 @@ export const ENGINE_SCHEMA_VERSION = 3;
 /** Largest stack any seat may hold, so rebuys cannot overflow safe integers. */
 export const MAX_STACK = 1_000_000_000;
 
+/** Seconds a disconnected player has to act, unless the host chose otherwise. */
+export const DEFAULT_TURN_SECONDS = 30;
+export const MIN_TURN_SECONDS = 10;
+export const MAX_TURN_SECONDS = 300;
+/** Default extra time, once per player per hand, if they are still disconnected when their time runs out. */
+export const DISCONNECT_GRACE_SECONDS = 30;
+export const MAX_GRACE_SECONDS = 300;
+
 export type EngineErrorCode = 'illegal' | 'forbidden' | 'invalid';
 
 export class EngineError extends Error {
@@ -103,6 +111,19 @@ export interface HandState {
   minRaiseIncrement: number;
   toActSeat: number | null;
   actions: PublicActionRecord[];
+  /** Deadline for a disconnected player to act (persisted; not enforced while they are connected). */
+  turnClock?: TurnClock | null;
+  /** Players who already used their one disconnect grace period in this hand. */
+  graceUsedBy?: string[];
+}
+
+/** One turn's deadline. It belongs to that seat and turn only: any action makes it stale. */
+export interface TurnClock {
+  seat: number;
+  /** hand.actions.length when the turn began. */
+  actionCount: number;
+  deadline: string;
+  graceApplied: boolean;
 }
 
 export interface TableState {
@@ -167,6 +188,17 @@ export function validateSettings(settings: TableSettings): void {
   }
   if (allowRebuys !== undefined && typeof allowRebuys !== 'boolean') {
     throw new EngineError('invalid', 'allowRebuys must be true or false');
+  }
+  const { turnSeconds } = settings;
+  if (
+    turnSeconds !== undefined &&
+    (!Number.isSafeInteger(turnSeconds) || turnSeconds < MIN_TURN_SECONDS || turnSeconds > MAX_TURN_SECONDS)
+  ) {
+    throw new EngineError('invalid', `Turn time must be a whole number of seconds from ${MIN_TURN_SECONDS} to ${MAX_TURN_SECONDS}`);
+  }
+  const { graceSeconds } = settings;
+  if (graceSeconds !== undefined && (!Number.isSafeInteger(graceSeconds) || graceSeconds < 0 || graceSeconds > MAX_GRACE_SECONDS)) {
+    throw new EngineError('invalid', `Extra time must be a whole number of seconds from 0 to ${MAX_GRACE_SECONDS}`);
   }
   if (smallBlind >= bigBlind) throw new EngineError('invalid', 'Small blind must be less than big blind');
   if (startingStack > MAX_STACK) throw new EngineError('invalid', 'Starting stack is too large');
@@ -482,6 +514,76 @@ function actForLeaverOnTurn(state: TableState, now: string): TableState {
   if (!tableSeat(state, hand.toActSeat).leaving) return state;
   actForLeaver(state, hand, hand.toActSeat);
   return advance(state, now);
+}
+
+// ---- Turn clock for disconnected players ----------------------------------
+
+export function turnSecondsFor(state: TableState): number {
+  return state.settings.turnSeconds ?? DEFAULT_TURN_SECONDS;
+}
+
+export function graceSecondsFor(state: TableState): number {
+  return state.settings.graceSeconds ?? DISCONNECT_GRACE_SECONDS;
+}
+
+/** The clock for the current turn, or null if none was started for it (an action makes it stale). */
+function currentClock(hand: HandState): TurnClock | null {
+  const clock = hand.turnClock;
+  return clock && clock.seat === hand.toActSeat && clock.actionCount === hand.actions.length ? clock : null;
+}
+
+/** Deadline of the current turn's clock, if one has been started. */
+export function turnDeadline(state: TableState): string | null {
+  return state.hand ? (currentClock(state.hand)?.deadline ?? null) : null;
+}
+
+const addMs = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
+
+/**
+ * Start the clock when the player to act is disconnected and this turn has none yet. An existing
+ * deadline is never reset, so reconnecting and disconnecting again cannot buy more time.
+ * `secondMs` scales seconds (1000 in production; smaller in tests).
+ */
+export function armTurnClock(state: TableState, connected: (playerId: string) => boolean, now: string, secondMs = 1000): TableState {
+  const hand = state.hand;
+  if (state.status !== 'running' || !hand || hand.toActSeat === null) return state;
+  const seat = tableSeat(state, hand.toActSeat);
+  if (connected(seat.playerId) || currentClock(hand)) return state;
+  const next = clone(state);
+  next.hand!.turnClock = {
+    seat: seat.seat,
+    actionCount: hand.actions.length,
+    deadline: addMs(now, turnSecondsFor(state) * secondMs),
+    graceApplied: false,
+  };
+  return next;
+}
+
+/**
+ * At the deadline, if the player is still disconnected: the first time in a hand they get one
+ * grace period; otherwise they are checked when that is free, else folded, and sat out from
+ * future hands (they are dealt in again when they reconnect). A connected player is never timed out.
+ */
+export function applyTurnTimeout(state: TableState, connected: (playerId: string) => boolean, now: string, secondMs = 1000): TableState {
+  const hand = state.hand;
+  if (state.status !== 'running' || !hand) return state;
+  const clock = currentClock(hand);
+  if (!clock || Date.parse(now) < Date.parse(clock.deadline)) return state;
+  const seat = tableSeat(state, clock.seat);
+  if (connected(seat.playerId)) return state;
+  const next = clone(state);
+  const h = next.hand!;
+  const used = h.graceUsedBy ?? [];
+  const grace = graceSecondsFor(state);
+  if (grace > 0 && !used.includes(seat.playerId)) {
+    h.graceUsedBy = [...used, seat.playerId];
+    h.turnClock = { ...clock, deadline: addMs(clock.deadline, grace * secondMs), graceApplied: true };
+    return next;
+  }
+  next.seats[clock.seat]!.sittingOut = 'disconnected';
+  actForLeaver(next, h, clock.seat);
+  h.turnClock = null;
+  return advance(next, now);
 }
 
 function dealNextStreet(hand: HandState): void {
@@ -837,6 +939,8 @@ export function resumeTable(state: TableState, actorId: string, now: string): Ta
   const next = clone(state);
   next.status = 'running';
   next.pauseReason = null;
+  // Fresh deadlines after a pause (e.g. a restart): overdue clocks are never applied on resume.
+  if (next.hand) next.hand.turnClock = null;
   applyApprovedRebuys(next, now);
   return actForLeaverOnTurn(next, now);
 }
@@ -847,6 +951,7 @@ export function resumeAfterReconnect(state: TableState, now: string): TableState
   const next = clone(state);
   next.status = 'running';
   next.pauseReason = null;
+  if (next.hand) next.hand.turnClock = null;
   return actForLeaverOnTurn(next, now);
 }
 

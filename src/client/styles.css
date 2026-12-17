@@ -1432,3 +1432,9 @@ details summary {
   justify-content: space-between;
   gap: 8px;
 }
+
+.badge-clock {
+  background: #7a3b12;
+  font-variant-numeric: tabular-nums;
+}
+

@@ -3,10 +3,14 @@ import { shuffleDeck } from '../engine/cards';
 import {
   addPlayer,
   applyPlayerAction,
+  applyTurnTimeout,
+  armTurnClock,
   canDealNextHand,
   cancelRebuy,
   createTable,
   decideRebuy,
+  DEFAULT_TURN_SECONDS,
+  DISCONNECT_GRACE_SECONDS,
   ENGINE_SCHEMA_VERSION,
   EngineError,
   leaveTable,
@@ -26,6 +30,7 @@ import {
   sitOutDisconnected,
   startNextHand,
   startSession,
+  turnDeadline,
   upgradeState,
   type TableState,
 } from '../engine/game';
@@ -69,6 +74,8 @@ export interface TableServiceOptions {
   tableNumber?: () => string;
   /** How long an ended table is kept before it is purged. Defaults to 24 hours. */
   retentionMs?: number;
+  /** Milliseconds per second of turn time (1000 in production; smaller in tests). */
+  secondMs?: number;
   log?: (message: string) => void;
 }
 
@@ -151,6 +158,8 @@ export class TableService {
   private connections = new Map<string, Map<string, Connection>>();
   private observers = new Map<string, Set<Connection>>();
   private timers = new Map<string, NodeJS.Timeout>();
+  /** Turn-clock timers: one per table, only while the player to act is disconnected. */
+  private clockTimers = new Map<string, NodeJS.Timeout>();
   private closing = false;
   private cleanupTimer: NodeJS.Timeout | null = null;
   private now: () => Date;
@@ -191,6 +200,8 @@ export class TableService {
     this.stopCleanup();
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    for (const timer of this.clockTimers.values()) clearTimeout(timer);
+    this.clockTimers.clear();
   }
 
   /** Purge expired ended tables now, then every `intervalMs` until `close()`. */
@@ -318,6 +329,7 @@ export class TableService {
     const timer = this.timers.get(tableId);
     if (timer) clearTimeout(timer);
     this.timers.delete(tableId);
+    this.cancelClock(tableId);
     const players = this.connections.get(tableId);
     const watchers = this.observers.get(tableId);
     // Remove the maps first so the disconnect handlers find nothing left to update.
@@ -507,6 +519,8 @@ export class TableService {
     }
     const latest = this.states.get(tableId);
     if (latest) this.scheduleDeal(latest);
+    // Back in time: their turn clock stops (the saved deadline is kept, not reset).
+    this.syncTurnClock(tableId);
     return true;
   }
 
@@ -514,15 +528,10 @@ export class TableService {
     const conns = this.connections.get(tableId);
     if (this.closing || !conns || conns.get(playerId) !== conn) return;
     conns.delete(playerId);
-    const state = this.states.get(tableId);
-    if (state?.status === 'running' && participantIds(state).includes(playerId)) {
-      // Until timed recovery (phase 4), a disconnect by someone still contesting the hand
-      // pauses play; it resumes automatically once every such player is connected again.
-      // Between hands nobody is waited for: disconnected players are sat out at the next deal.
-      this.runSystem(tableId, `pause-${state.version}`, 'pause', (s) => pauseTable(s, 'disconnect'));
-    } else {
-      this.broadcast(tableId);
-    }
+    // Play never pauses for a disconnect: if it is (or becomes) their turn, the turn clock runs.
+    // Between hands, disconnected players are sat out at the next deal.
+    this.broadcast(tableId);
+    this.syncTurnClock(tableId);
   }
 
   private everyoneConnected(tableId: string, state: TableState): boolean {
@@ -628,7 +637,7 @@ export class TableService {
           // Players who are not connected are sat out rather than dealt in.
           next = startSession(sitOutDisconnected(state, connected), actorId, this.newDeck(), now);
         } else if (payload.action === 'resume') {
-          this.requireEveryoneConnected(tableId, state);
+          // Players who are still away get fresh turn clocks; nobody has to reconnect first.
           next = resumeTable(state, actorId, now);
         } else if (payload.action === 'pauseAfterHand') {
           next = requestPause(state, actorId);
@@ -669,11 +678,44 @@ export class TableService {
 
   // ---- Internals -------------------------------------------------------------
 
-  private requireEveryoneConnected(tableId: string, state: TableState): void {
-    const missing = state.seats
-      .filter((s) => s && participantIds(state).includes(s.playerId) && !this.isConnected(tableId, s.playerId))
-      .map((s) => s!.name);
-    if (missing.length) throw new EngineError('illegal', `Waiting for ${missing.join(', ')} to connect`);
+  private cancelClock(tableId: string): void {
+    const timer = this.clockTimers.get(tableId);
+    if (timer) clearTimeout(timer);
+    this.clockTimers.delete(tableId);
+  }
+
+  /**
+   * Keep the turn clock in step with connections: start (and persist) a deadline when the player
+   * to act is disconnected, and set a timer for it; stop the timer while they are connected.
+   * The persisted deadline itself is never reset by reconnecting.
+   */
+  private syncTurnClock(tableId: string): void {
+    this.cancelClock(tableId);
+    const state = this.states.get(tableId);
+    if (this.closing || !state || state.status !== 'running' || !state.hand || state.hand.toActSeat === null) return;
+    const connected = (id: string) => this.isConnected(tableId, id);
+    const secondMs = this.options.secondMs ?? 1000;
+    const now = this.now().toISOString();
+    const armed = armTurnClock(state, connected, now, secondMs);
+    if (armed !== state) {
+      // Committing comes back here through afterCommit, which then sets the timer.
+      this.runSystem(tableId, `clock-${state.version}`, 'turnClock', (s) => armTurnClock(s, connected, now, secondMs));
+      return;
+    }
+    const deadline = turnDeadline(state);
+    const toAct = state.seats[state.hand.toActSeat];
+    if (!deadline || !toAct || connected(toAct.playerId)) return;
+    const timer = setTimeout(() => {
+      this.clockTimers.delete(tableId);
+      const at = this.states.get(tableId);
+      if (!at) return;
+      this.runSystem(tableId, `timeout-${at.version}`, 'timeout', (s) =>
+        applyTurnTimeout(s, connected, this.now().toISOString(), secondMs),
+      );
+      // Fired a little early, so nothing changed: wait for the rest of the deadline.
+      if (this.states.get(tableId) === at) this.syncTurnClock(tableId);
+    }, Math.max(0, Date.parse(deadline) - this.now().getTime()));
+    this.clockTimers.set(tableId, timer);
   }
 
   private newDeck(): Card[] {
@@ -718,6 +760,7 @@ export class TableService {
     if (existing) clearTimeout(existing);
     this.timers.delete(state.tableId);
     this.scheduleDeal(state);
+    this.syncTurnClock(state.tableId);
   }
 
   /**
@@ -939,6 +982,14 @@ function parseSettings(raw: unknown): TableSettings {
   if (r.allowRebuys !== undefined && typeof r.allowRebuys !== 'boolean') {
     throw new RequestError(400, 'allowRebuys must be true or false');
   }
-  // Off unless the host explicitly turns it on.
-  return { ...(numbers as Omit<TableSettings, 'allowRebuys'>), allowRebuys: r.allowRebuys === true };
+  for (const key of ['turnSeconds', 'graceSeconds'] as const) {
+    if (r[key] !== undefined && !Number.isSafeInteger(r[key])) throw new RequestError(400, `${key} must be a whole number of seconds`);
+  }
+  // Off unless the host explicitly turns it on; the engine validates the turn time's range.
+  return {
+    ...(numbers as Pick<TableSettings, 'startingStack' | 'smallBlind' | 'bigBlind'>),
+    allowRebuys: r.allowRebuys === true,
+    turnSeconds: (r.turnSeconds as number | undefined) ?? DEFAULT_TURN_SECONDS,
+    graceSeconds: (r.graceSeconds as number | undefined) ?? DISCONNECT_GRACE_SECONDS,
+  };
 }

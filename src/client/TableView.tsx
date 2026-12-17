@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Card, PlayerView, SeatView } from '../shared/types';
 import { CardSlot, DEAL_STAGGER_MS, DealtCard } from './PlayingCard';
+import { useSecondsLeft } from './useCountdown';
 
 /** Keep a full deal around two seconds regardless of how many players are dealt in. */
 const MAX_DEAL_MS = 2000;
@@ -19,6 +20,8 @@ interface SeatProps {
 export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
   const hand = view.hand;
   const toAct = hand?.toActSeat === seat.seat && view.status === 'running';
+  // Only a disconnected player to act has a clock; the server checks or folds for them at zero.
+  const secondsLeft = useSecondsLeft(toAct ? hand?.turnDeadline : null);
   const badges: { label: string; short: string; kind: string }[] = [];
   if (view.buttonSeat === seat.seat) badges.push({ label: 'Dealer', short: 'D', kind: 'dealer' });
   if (hand?.smallBlindSeat === seat.seat) badges.push({ label: 'Small blind', short: 'SB', kind: 'sb' });
@@ -68,6 +71,7 @@ export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
     `${seat.stack.toLocaleString()} chips`,
     ...badges.map((b) => b.label),
     toAct ? 'to act' : '',
+    secondsLeft !== null ? `disconnected, ${secondsLeft} seconds to act` : '',
     seat.streetBet > 0 ? `bet ${seat.streetBet.toLocaleString()}` : '',
   ].filter(Boolean);
 
@@ -85,6 +89,11 @@ export function Seat({ seat, view, compact, dealIndex, dealCount }: SeatProps) {
       </div>
       <div className="badges" aria-hidden="true">
         {toAct && <span className="badge turn">{compact ? '▶ Turn' : '▶ To act'}</span>}
+        {secondsLeft !== null && (
+          <span className="badge badge-clock" title="Disconnected: checked or folded automatically when this reaches zero">
+            ⏱ {secondsLeft}s
+          </span>
+        )}
         {badges.map((b) => (
           <span key={b.kind} className={`badge badge-${b.kind}`} title={b.label}>
             {compact ? b.short : b.label}

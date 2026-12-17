@@ -1,5 +1,5 @@
 import type { HandSummary, PlayerView, RebuyRequestView, SeatView } from '../shared/types';
-import { buildPots, canDealNextHand, legalActionsFor, participantIds, rebuysAllowed, type TableState } from './game';
+import { buildPots, canDealNextHand, legalActionsFor, participantIds, rebuysAllowed, turnDeadline, type TableState } from './game';
 
 /**
  * Project the authoritative state into what one player may see. This is the
@@ -120,6 +120,7 @@ export function projectPlayerView(
           toActSeat: hand.toActSeat,
           smallBlindSeat: hand.smallBlindSeat,
           bigBlindSeat: hand.bigBlindSeat,
+          ...clockView(state, connected),
         }
       : null,
     legalActions: viewerId === null ? null : legalActionsFor(state, viewerId),
@@ -133,6 +134,17 @@ export function projectPlayerView(
   };
 }
 
+
+/** The turn clock is shown only while it can run: the table is running and the player to act is away. */
+function clockView(state: TableState, connected: (playerId: string) => boolean): { turnDeadline: string | null; turnGraceApplied: boolean } {
+  const hand = state.hand!;
+  const deadline = turnDeadline(state);
+  const toAct = hand.toActSeat === null ? null : state.seats[hand.toActSeat];
+  if (!deadline || state.status !== 'running' || !toAct || connected(toAct.playerId)) {
+    return { turnDeadline: null, turnGraceApplied: false };
+  }
+  return { turnDeadline: deadline, turnGraceApplied: !!hand.turnClock?.graceApplied };
+}
 
 /** A completed hand as observers see it: who won what and with which hand type, but never hole cards. */
 function observerSummary(hand: HandSummary | null): HandSummary | null {
