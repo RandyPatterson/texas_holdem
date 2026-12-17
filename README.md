@@ -12,11 +12,11 @@ after a hand; hand history and session results stay available to the table's pla
 
 | Your turn (laptop) | Showdown and winner banner |
 | --- | --- |
-| ![A player's view on the turn: opponents' cards face-down, the player's own hole cards, and Check / All-in / Bet buttons](./docs/images/player-turn.png) | ![Showdown: revealed hands with hand names and a "Dev wins! +160 · Pair of Aces" banner over the board](./docs/images/winner.png) |
+| ![A player's view on the turn facing a bet: opponents' cards face-down, the player's own hole cards, and the colour-coded Fold / Call / Raise / All-in buttons with poker icons](./docs/images/player-turn.png) | ![Showdown: revealed hands with hand names and an "Ana wins! +480 · Three of a kind, Threes" banner over the board](./docs/images/winner.png) |
 
 | Observer page | Waiting room (host) | Phone |
 | --- | --- | --- |
-| ![Observer page: oval table with all 9 seats (three Empty), face-down cards, the turn highlighted, and the Table activity log listing each action and street](./docs/images/observer.png) | ![Host view before the game starts: seated players, Start game button, session totals, and the invite and observer links](./docs/images/lobby.png) | ![Phone layout during the flop, waiting for another player to act](./docs/images/player-phone.png) |
+| ![Observer page: oval table with all 9 seats (three Empty), face-down cards, the turn highlighted, and the Table activity log listing each action and street](./docs/images/observer.png) | ![Host view before the game starts: seated players, a felt-green Start game button under the table, session totals, the invite and observer links, and the End session / Manage players host buttons](./docs/images/lobby.png) | ![Phone layout during the flop, waiting for Ben to act](./docs/images/player-phone.png) |
 
 Screenshots use play money and bot players; observers never see hole cards.
 
