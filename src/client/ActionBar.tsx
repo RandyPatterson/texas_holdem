@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { HandView, LegalActions, PlayerAction } from '../shared/types';
+import { PokerIcon } from './PokerIcon';
 
 interface Props {
   legal: LegalActions;
@@ -32,34 +33,39 @@ export function ActionBar({ legal, hand, streetBet, disabled, onAction }: Props)
       <div className="action-buttons">
         {legal.canFold && (
           <button type="button" className="btn fold" disabled={disabled} onClick={() => onAction({ type: 'fold' })}>
+            <PokerIcon action="fold" />{' '}
             Fold
           </button>
         )}
         {legal.canCheck && (
-          <button type="button" className="btn" disabled={disabled} onClick={() => onAction({ type: 'check' })}>
+          <button type="button" className="btn check" disabled={disabled} onClick={() => onAction({ type: 'check' })}>
+            <PokerIcon action="check" />{' '}
             Check
           </button>
         )}
         {legal.canCall && (
-          <button type="button" className="btn" disabled={disabled} onClick={() => onAction({ type: 'call' })}>
+          <button type="button" className="btn call" disabled={disabled} onClick={() => onAction({ type: 'call' })}>
+            <PokerIcon action="call" />{' '}
             Call {legal.callAmount.toLocaleString()}
-          </button>
-        )}
-        {showAllIn && (
-          <button type="button" className="btn allin" disabled={disabled} onClick={() => onAction({ type: 'allIn' })}>
-            All-in ({(legal.allInTo! - streetBet).toLocaleString()})
           </button>
         )}
         {raise && (
           <button
             type="button"
-            className="btn"
+            className="btn raise-btn"
             aria-expanded={sizing}
             aria-controls="raise-form"
             disabled={disabled}
             onClick={() => setSizing((s) => !s)}
           >
+            <PokerIcon action="raise" />{' '}
             {isBet ? 'Bet…' : 'Raise…'}
+          </button>
+        )}
+        {showAllIn && (
+          <button type="button" className="btn allin" disabled={disabled} onClick={() => onAction({ type: 'allIn' })}>
+            <PokerIcon action="allIn" />{' '}
+            All-in ({(legal.allInTo! - streetBet).toLocaleString()})
           </button>
         )}
       </div>
@@ -88,6 +94,7 @@ export function ActionBar({ legal, hand, streetBet, disabled, onAction }: Props)
               aria-describedby="raise-range"
             />
             <button type="submit" className="btn raise-btn" disabled={disabled || !validAmount}>
+              <PokerIcon action="raise" />{' '}
               {verb} {validAmount ? amount.toLocaleString() : ''}
             </button>
           </div>

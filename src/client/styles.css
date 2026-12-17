@@ -148,7 +148,7 @@ input[type='range'] {
   padding: 8px 14px;
   border-radius: 10px;
   border: 1px solid #5d7466;
-  background: #2a3d32;
+  background: rgba(42, 61, 50, 0.65);
   color: var(--text);
   cursor: pointer;
 }
@@ -159,17 +159,48 @@ input[type='range'] {
 }
 
 .btn.primary {
-  background: var(--accent);
+  background: rgba(245, 197, 66, 0.22);
   border-color: var(--accent);
-  color: #1d1600;
+  color: var(--text);
 }
 
 .btn.fold {
   border-color: var(--danger);
+  background: rgba(239, 83, 80, 0.22);
+}
+
+.btn.check {
+  /* Matches the table felt (--felt: #145a32). */
+  border-color: #2e8b57;
+  background: rgba(20, 90, 50, 0.75);
+}
+
+.btn.call {
+  border-color: var(--accent);
+  background: rgba(245, 197, 66, 0.22);
+}
+
+.btn.raise-btn {
+  border-color: #64b5f6;
+  background: rgba(33, 150, 243, 0.22);
+}
+
+.start-game {
+  margin: 10px 0;
+  text-align: center;
+}
+
+.btn.start-btn {
+  width: 100%;
+  min-height: 52px;
+  font-size: 1.1rem;
+  background: var(--felt);
+  border-color: #2e8b57;
 }
 
 .btn.allin {
   border-color: var(--accent);
+  background: rgba(255, 152, 0, 0.22);
 }
 
 .btn.small {
@@ -538,6 +569,13 @@ input[type='range'] {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
   gap: 6px;
+}
+
+.action-icon {
+  display: inline-block;
+  width: 1.25em;
+  height: 1.25em;
+  vertical-align: middle;
 }
 
 .raise {
@@ -1409,14 +1447,6 @@ details summary {
 }
 
 /* Host: remove players. */
-.manage-players summary {
-  cursor: pointer;
-  font-weight: 600;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-}
-
 .manage-players ul {
   list-style: none;
   margin: 8px 0;

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { HostActionType, PlayerView, ResultsResponse, SeatView, TableInfoResponse } from '../shared/types';
 import { MAX_NAME_LENGTH } from '../shared/types';
 import { ActionBar } from './ActionBar';
+import { PokerIcon } from './PokerIcon';
 import { api, ApiError } from './api';
 import { animationsEnabled, setAnimationsEnabled } from './PlayingCard';
 import { setSoundEnabled, soundEnabled } from './sound';
@@ -535,6 +536,7 @@ function Game({ invite }: { invite: string }) {
   // What is shown: the live view, with the turn change paced after money enters the pot.
   const view = useTurnHold(liveView);
   const winBanner = useWinBanner(liveView);
+  const [managingPlayers, setManagingPlayers] = useState(false);
 
   if (connection === 'rejected') return <p className="panel error">You no longer have a seat at this table.</p>;
   if (connection === 'left') return <LeftTable invite={invite} />;
@@ -570,6 +572,16 @@ function Game({ invite }: { invite: string }) {
       <TableView view={view} />
       <WinBanner banner={winBanner} />
 
+      {view.youAreHost && view.status === 'waiting' && (
+        <div className="start-game">
+          <button type="button" className="btn start-btn" disabled={disabled || occupied < 2} onClick={() => host('start')}>
+            <PokerIcon action="deal" />{' '}
+            Start game
+          </button>
+          {occupied < 2 && <p className="hint">Waiting for at least one more player to sit down.</p>}
+        </div>
+      )}
+
       {view.legalActions && view.hand && (
         <ActionBar
           legal={view.legalActions}
@@ -591,36 +603,6 @@ function Game({ invite }: { invite: string }) {
             onToggle={() => send({ kind: 'preference', showCards: !view.youShowCards })}
           />
         </HeaderSlot>
-      )}
-
-      {view.youAreHost && view.status !== 'ended' && (
-        <div className="host-controls" role="group" aria-label="Host controls">
-          {view.status === 'waiting' && (
-            <button type="button" className="btn primary" disabled={disabled || occupied < 2} onClick={() => host('start')}>
-              Start game
-            </button>
-          )}
-          {view.status === 'paused' && view.pauseReason !== 'disconnect' && (
-            <button type="button" className="btn primary" disabled={disabled} onClick={() => host('resume')}>
-              Resume game
-            </button>
-          )}
-          {view.status === 'running' && !view.endRequested &&
-            (view.pauseRequested ? (
-              <button type="button" className="btn" disabled={disabled} onClick={() => host('resume')}>
-                Cancel pause
-              </button>
-            ) : (
-              <button type="button" className="btn" disabled={disabled} onClick={() => host('pauseAfterHand')}>
-                {view.hand ? 'Pause after this hand' : 'Pause'}
-              </button>
-            ))}
-          {!view.endRequested && (
-            <button type="button" className="btn" disabled={disabled} onClick={() => host('endAfterHand')}>
-              {view.hand ? 'End after this hand' : 'End session'}
-            </button>
-          )}
-        </div>
       )}
 
       {view.youAreHost && view.settings.allowRebuys && view.rebuyRequests.length > 0 && view.status !== 'ended' && (
@@ -657,8 +639,6 @@ function Game({ invite }: { invite: string }) {
         </section>
       )}
 
-      {view.youAreHost && view.status !== 'ended' && <ManagePlayers view={view} disabled={disabled} send={send} />}
-
       {view.status !== 'ended' && (
         <SeatControls invite={invite} view={view} you={you} disabled={disabled} send={send} />
       )}
@@ -673,6 +653,54 @@ function Game({ invite }: { invite: string }) {
       <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}-${occupied}`} />
 
       {view.status !== 'ended' && <TableLinks invite={invite} joinable={occupied < view.seats.length} />}
+
+      {view.youAreHost && view.status !== 'ended' && (
+        <>
+          <div className="host-controls" role="group" aria-label="Host controls">
+            {view.status === 'paused' && view.pauseReason !== 'disconnect' && (
+              <button type="button" className="btn primary" disabled={disabled} onClick={() => host('resume')}>
+                <PokerIcon action="deal" />{' '}
+                Resume game
+              </button>
+            )}
+            {view.status === 'running' && !view.endRequested &&
+              (view.pauseRequested ? (
+                <button type="button" className="btn" disabled={disabled} onClick={() => host('resume')}>
+                  <PokerIcon action="deal" />{' '}
+                  Cancel pause
+                </button>
+              ) : (
+                <button type="button" className="btn" disabled={disabled} onClick={() => host('pauseAfterHand')}>
+                  <PokerIcon action="sitOut" />{' '}
+                  {view.hand ? 'Pause after this hand' : 'Pause'}
+                </button>
+              ))}
+            {!view.endRequested && (
+              <button type="button" className="btn" disabled={disabled} onClick={() => host('endAfterHand')}>
+                <PokerIcon action="end" />{' '}
+                {view.hand ? 'End after this hand' : 'End session'}
+              </button>
+            )}
+            {occupied > 1 && (
+              <button
+                type="button"
+                className="btn"
+                aria-expanded={managingPlayers}
+                aria-controls="manage-players"
+                onClick={() => setManagingPlayers((open) => !open)}
+              >
+                <PokerIcon action="players" />{' '}
+                Manage players
+              </button>
+            )}
+          </div>
+          {occupied > 1 && (
+            <div id="manage-players" hidden={!managingPlayers}>
+              {managingPlayers && <ManagePlayers view={view} disabled={disabled} send={send} />}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -705,8 +733,7 @@ function ManagePlayers({ view, disabled, send }: { view: PlayerView; disabled: b
     if (window.confirm(message)) void send({ kind: 'removePlayer', playerId: s.playerId });
   };
   return (
-    <details className="panel manage-players">
-      <summary>Manage players</summary>
+    <section className="panel manage-players" aria-label="Manage players">
       <ul>
         {others.map((s) => (
           <li key={s.playerId}>
@@ -727,7 +754,7 @@ function ManagePlayers({ view, disabled, send }: { view: PlayerView; disabled: b
         Removing someone works like them leaving: they're never folded out of turn, and their chips stay theirs in the
         results. Removing a disconnected player also lets a paused hand continue.
       </p>
-    </details>
+    </section>
   );
 }
 
@@ -744,10 +771,12 @@ function SeatControls({ invite, view, you, disabled, send }: { invite: string; v
           <p className="muted">You're leaving after this hand. Your chips stay in the pot until it ends.</p>
         ) : you.sittingOut ? (
           <button type="button" className="btn" disabled={disabled} onClick={() => send({ kind: 'seat', action: 'return' })}>
+            <PokerIcon action="deal" />{' '}
             I'm back: deal me in
           </button>
         ) : (
           <button type="button" className="btn" disabled={disabled} onClick={() => send({ kind: 'seat', action: 'sitOut' })}>
+            <PokerIcon action="sitOut" />{' '}
             {you.inHand ? 'Sit out from next hand' : 'Sit out'}
           </button>
         )}
@@ -763,6 +792,7 @@ function SeatControls({ invite, view, you, disabled, send }: { invite: string; v
               if (window.confirm(message)) void send({ kind: 'seat', action: 'leave' });
             }}
           >
+            <PokerIcon action="leave" />{' '}
             Leave table
           </button>
         )}

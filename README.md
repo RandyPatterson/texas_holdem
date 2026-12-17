@@ -177,6 +177,11 @@ Everything here is enforced by the server; the buttons only send requests.
   the big blind). An all-in for less than a full raise does not reopen betting for players who already acted, unless
   the total raised since their last action (short all-ins add up) reaches a full raise. Players yet to act may always
   raise.
+- **Action icons:** Fold shows discarded cards, Check a checked playing card, Call a poker chip, All-in chip stacks, and Bet/Raise chips
+  with an upward arrow. Text labels and amounts remain visible; icons are decorative for screen readers.
+  Buttons have translucent backgrounds; Fold is red, Check table-felt green, Call yellow, Bet/Raise blue, and All-in amber.
+  Seat and host actions also use playing-card and poker-table icons. Host controls sit below the observer
+    link (Start game is a full-width felt-green button directly under the table while waiting); the Manage players button opens and closes the player-management panel.
 - **Short big blind (decided):** the price to play is always the full big blind. If the big blind player can't cover
   it, they are all-in for what they have and can only win that much from each caller; the rest goes to a side pot.
   Exception: if fewer than two players can still bet (e.g. heads-up against the short big blind), the call is only
