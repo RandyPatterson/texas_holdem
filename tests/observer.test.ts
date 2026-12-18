@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeAction, handActivity, winnerEntry } from '../src/client/ObserverPage';
+import { describeAction, handActivity, winnerEntry } from '../src/client/OvalTable';
 import { fullDeck, shuffleDeck } from '../src/engine/cards';
 import { addPlayer, applyPlayerAction, createTable, startSession, type TableState } from '../src/engine/game';
 import { projectPlayerView } from '../src/engine/view';

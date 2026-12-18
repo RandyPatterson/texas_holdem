@@ -14,6 +14,9 @@ import { ObserverPage } from './ObserverPage';
 import { HandSummaryView, ResultsPanel, SessionTotals } from './Results';
 import { PlayingCard } from './PlayingCard';
 import { TableView } from './TableView';
+import { ActivityLog, OvalTable, useHandLogs } from './OvalTable';
+import { useWideLayout } from './useWideLayout';
+import { useTurnNudge } from './useTurnNudge';
 import { useTable } from './useTable';
 import { useSecondsLeft } from './useCountdown';
 
@@ -537,6 +540,11 @@ function Game({ invite }: { invite: string }) {
   const view = useTurnHold(liveView);
   const winBanner = useWinBanner(liveView);
   const [managingPlayers, setManagingPlayers] = useState(false);
+  // Desktop and tablet: the oval table and activity log, as on the observer page. Phones: the stacked layout.
+  const wide = useWideLayout();
+  const hands = useHandLogs(liveView);
+  // After 30 seconds of it being your turn, your own seat and buttons blink yellow (your screen only).
+  const nudge = useTurnNudge(view);
 
   if (connection === 'rejected') return <p className="panel error">You no longer have a seat at this table.</p>;
   if (connection === 'left') return <LeftTable invite={invite} />;
@@ -552,7 +560,7 @@ function Game({ invite }: { invite: string }) {
   const disabled = !live || pending;
 
   return (
-    <div className="game">
+    <div className={`game${nudge ? ' turn-nudge' : ''}`}>
       {!live && (
         <p className="banner warn" role="status">
           Connection lost — reconnecting. Actions are disabled until the table state is restored.
@@ -569,7 +577,7 @@ function Game({ invite }: { invite: string }) {
         </p>
       )}
 
-      <TableView view={view} />
+      {wide ? <OvalTable view={view} /> : <TableView view={view} />}
       <WinBanner banner={winBanner} />
 
       {view.youAreHost && view.status === 'waiting' && (
@@ -642,6 +650,8 @@ function Game({ invite }: { invite: string }) {
       {view.status !== 'ended' && (
         <SeatControls invite={invite} view={view} you={you} disabled={disabled} send={send} />
       )}
+
+      {wide && <ActivityLog hands={hands} />}
 
       {view.lastHand && (
         <section className="panel last-hand" aria-label="Last hand">

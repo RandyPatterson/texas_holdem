@@ -133,6 +133,23 @@ export function dealOrder(view: PlayerView): { dealIndex: (seat: number) => numb
   return { dealIndex: (seat) => Math.max(0, dealtIn.indexOf(seat)), dealCount: dealtIn.length };
 }
 
+/** A small decorative stack of gold coins shown before the pot amount. */
+function CoinStack() {
+  const coin = (y: number) => (
+    <g key={y}>
+      <ellipse cx="12" cy={y + 2.2} rx="9" ry="3.4" fill="#a8761c" />
+      <rect x="3" y={y} width="18" height="2.2" fill="#c8922a" />
+      <ellipse cx="12" cy={y} rx="9" ry="3.4" fill="#f5c542" stroke="#b8861f" strokeWidth="0.8" />
+      <ellipse cx="12" cy={y} rx="5.2" ry="1.8" fill="none" stroke="#d9a531" strokeWidth="0.8" />
+    </g>
+  );
+  return (
+    <svg className="coin-stack" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+      {[17, 12.5, 8].map(coin)}
+    </svg>
+  );
+}
+
 /** Community cards plus the pot and its main/side breakdown. */
 export function CenterBoard({ view }: { view: PlayerView }) {
   const board = view.hand?.board ?? view.lastHand?.board ?? [];
@@ -161,7 +178,7 @@ export function CenterBoard({ view }: { view: PlayerView }) {
         {view.hand ? (
           <>
             <p>
-              Pot: <strong>{view.hand.pot.toLocaleString()}</strong>
+              <CoinStack /> Pot: <strong>{view.hand.pot.toLocaleString()}</strong>
               <span className="street"> · {view.hand.street}</span>
             </p>
             {pots.length > 1 && (

@@ -41,7 +41,7 @@ describe('action button icons', () => {
   it('adds decorative icons without replacing action labels or amounts', () => {
     const buttons = render().match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
     expect(buttons).toHaveLength(4);
-    for (const [index, label] of ['Fold', 'Call 20', 'Raise…', 'All-in (1,000)'].entries()) {
+    for (const [index, label] of ['Call 20', 'Raise…', 'All-in (1,000)', 'Fold'].entries()) {
       expect(buttons[index]).toContain(label);
       expect(buttons[index]).toContain('<svg');
       expect(buttons[index]).toContain('aria-hidden="true"');

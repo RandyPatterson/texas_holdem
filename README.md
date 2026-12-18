@@ -10,13 +10,13 @@ after a hand; hand history and session results stay available to the table's pla
 
 ## Screenshots
 
-| Your turn (laptop) | Showdown and winner banner |
+| Your turn (desktop) | Showdown and winner banner |
 | --- | --- |
-| ![A player's view on the turn facing a bet: opponents' cards face-down, the player's own hole cards, and the colour-coded Fold / Call / Raise / All-in buttons with poker icons](./docs/images/player-turn.png) | ![Showdown: revealed hands with hand names and an "Ana wins! +480 · Three of a kind, Threes" banner over the board](./docs/images/winner.png) |
+| ![Desktop player view on the flop facing a bet: an oval table with every player's box the same size, the player's own seat at the bottom centre with their hole cards and a gold "To act" highlight, each seat's last action and bet, a stack of gold coins before the pot, and the Call / Raise / All-in / Fold buttons](./docs/images/player-turn.png) | ![Showdown on the oval table: every revealed hand with its name, and a "Cara wins! +180 · Pair of Aces" banner over the board](./docs/images/winner.png) |
 
 | Observer page | Waiting room (host) | Phone |
 | --- | --- | --- |
-| ![Observer page: oval table with all 9 seats (three Empty), face-down cards, the turn highlighted, and the Table activity log listing each action and street](./docs/images/observer.png) | ![Host view before the game starts: seated players, a felt-green Start game button under the table, session totals, the invite and observer links, and the End session / Manage players host buttons](./docs/images/lobby.png) | ![Phone layout during the flop, waiting for Ben to act](./docs/images/player-phone.png) |
+| ![Observer page: oval table with all 9 seats (three Empty), face-down cards, folded players dimmed, the turn highlighted in gold, and the Table activity log listing each action and street](./docs/images/observer.png) | ![Host view before the game starts: seated players around the oval, a green Start game button, seat and rebuy controls, the Table activity log, session totals, the invite and observer links, and the End session / Manage players host buttons](./docs/images/lobby.png) | ![Phone layout on the flop: opponents in a grid above the board and pot, the player's own seat and cards below, and the Call / Raise / All-in / Fold buttons](./docs/images/player-phone.png) |
 
 Screenshots use play money and bot players; observers never see hole cards.
 
@@ -226,6 +226,17 @@ Everything here is enforced by the server; the buttons only send requests.
   name in the middle of the screen for 5 seconds (split pots and side-pot winners are all named, with their winnings
   and the winning hand), with loud applause over a quieter synthesized crowd shouting "Yeah!" (about ten formant-shaped
   voices; no audio files or speech engine). It does not replay on page load or reconnect.
+- **Turn reminder:** if it has been your turn for 30 seconds without an action, your own seat and the action
+  buttons start blinking yellow on your screen only (a steady highlight if motion is turned off). It stops as soon
+  as you act. This is only a reminder: connected players are never timed out.
+- **Table layout by screen size:** on desktops, laptops and tablets (screens at least 720 px wide and 500 px tall,
+  portrait or landscape) players see the same oval table as observers, rotated so their own seat is at the bottom
+  centre at full size with their cards. Every seat shows its last action and current bet, and the observer's
+  "Table activity" log (each hand's actions, street cards and winners) appears below the controls. On phones,
+  including phones turned sideways, the stacked mobile layout is unchanged. The layout follows window resizes; there
+  is no manual switch. On large desktop screens (at least 1260 × 820 px) every player's box is the same full size as
+  your own, with the table widened up to 1300 px and kept within the window; smaller desktops and tablets use compact
+  boxes for the other players so everything fits.
 - **Observers:** at the bottom of the table page, below the session totals and the invite link, players see an **Observer link** (`/observe/<table id>`, the same id as the
   invite). Anyone with it can watch live without a seat: an oval table showing all 9 seats (unoccupied ones read
   "Empty") with each player's name, chips, last action and turn highlight, the community cards, the same deal/flip

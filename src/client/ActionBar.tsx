@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import type { HandView, LegalActions, PlayerAction } from '../shared/types';
 import { PokerIcon } from './PokerIcon';
 
+/** Chips per step when dragging the bet slider (the amount box still accepts any whole number). */
+const SLIDER_STEP = 5;
+
 interface Props {
   legal: LegalActions;
   hand: HandView;
@@ -31,12 +34,6 @@ export function ActionBar({ legal, hand, streetBet, disabled, onAction }: Props)
   return (
     <div className="action-bar" role="group" aria-label="Your action">
       <div className="action-buttons">
-        {legal.canFold && (
-          <button type="button" className="btn fold" disabled={disabled} onClick={() => onAction({ type: 'fold' })}>
-            <PokerIcon action="fold" />{' '}
-            Fold
-          </button>
-        )}
         {legal.canCheck && (
           <button type="button" className="btn check" disabled={disabled} onClick={() => onAction({ type: 'check' })}>
             <PokerIcon action="check" />{' '}
@@ -66,6 +63,12 @@ export function ActionBar({ legal, hand, streetBet, disabled, onAction }: Props)
           <button type="button" className="btn allin" disabled={disabled} onClick={() => onAction({ type: 'allIn' })}>
             <PokerIcon action="allIn" />{' '}
             All-in ({(legal.allInTo! - streetBet).toLocaleString()})
+          </button>
+        )}
+        {legal.canFold && (
+          <button type="button" className="btn fold" disabled={disabled} onClick={() => onAction({ type: 'fold' })}>
+            <PokerIcon action="fold" />{' '}
+            Fold
           </button>
         )}
       </div>
@@ -103,9 +106,13 @@ export function ActionBar({ legal, hand, streetBet, disabled, onAction }: Props)
               type="range"
               min={raise.min}
               max={raise.max}
-              step={1}
+              step={SLIDER_STEP}
               value={validAmount ? amount : raise.min}
-              onChange={(e) => setAmount(e.target.valueAsNumber)}
+              onChange={(e) => {
+                const v = e.target.valueAsNumber;
+                // Steps of 5 from the minimum; the last step lands exactly on the maximum.
+                setAmount(v > raise.min && v + SLIDER_STEP > raise.max ? raise.max : v);
+              }}
               aria-label={`${verb} amount`}
             />
           )}

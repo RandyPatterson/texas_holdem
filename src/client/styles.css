@@ -1,8 +1,9 @@
 :root {
-  --bg: #0f1a14;
+  /* Dark green-grey rather than near-black, so the felt, seats, cards and panels stand out. */
+  --bg: #1e2823;
   --felt: #145a32;
   --felt-edge: #0b3d22;
-  --panel: #1b2a22;
+  --panel: #27372e;
   --text: #f2f5f3;
   --muted: #a9b8ae;
   --accent: #f5c542;
@@ -237,7 +238,7 @@ input[type='range'] {
 }
 
 .seat {
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--panel);
   border: 2px solid transparent;
   border-radius: 12px;
   padding: 8px 10px;
@@ -995,7 +996,7 @@ details summary {
 
 .oval-seat .seat {
   width: 100%;
-  background: rgba(15, 26, 20, 0.88);
+  background: var(--panel);
 }
 
 .oval-seat .seat.to-act {
@@ -1218,7 +1219,7 @@ details summary {
   align-items: center;
   justify-content: center;
   min-height: 40px;
-  background: rgba(15, 26, 20, 0.45);
+  background: var(--panel);
   border: 2px dashed rgba(255, 255, 255, 0.18);
   color: var(--muted);
   font-size: 0.8rem;
@@ -1466,5 +1467,156 @@ details summary {
 .badge-clock {
   background: #7a3b12;
   font-variant-numeric: tabular-nums;
+}
+
+
+/* Desktop/tablet player view: the observer's oval table with your own seat full size at the bottom centre. */
+.oval-table.player-oval {
+  margin-bottom: 96px;
+}
+
+.oval-seat.mine {
+  width: 26%;
+  max-width: 300px;
+  z-index: 2;
+}
+
+.oval-seat.mine .seat {
+  width: 100%;
+}
+
+.seat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
+  max-width: 100%;
+}
+
+.seat-bet {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 197, 66, 0.9);
+  color: #1b1405;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Portrait tablets: a taller oval so nine seats don't collide at the sides. */
+@media (min-width: 720px) and (orientation: portrait) {
+  .oval-table {
+    aspect-ratio: 4 / 3;
+  }
+}
+
+/* Every seated player who is not the one to act gets a green outline; the player to act keeps the gold highlight. */
+.seat:not(.to-act):not(.empty-seat) {
+  border-color: #4caf6e;
+}
+
+/* After 30 s of it being your turn, your own seat and the action buttons blink yellow (only on your screen). */
+@keyframes turn-nudge {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px rgba(245, 197, 66, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(255, 221, 87, 0.95), 0 0 26px rgba(255, 221, 87, 0.8);
+  }
+}
+
+.turn-nudge .seat.you.to-act,
+.turn-nudge .action-bar {
+  border-color: #ffdd57;
+  animation: turn-nudge 1s ease-in-out infinite;
+}
+
+/* With motion turned off: a steady bright highlight instead of blinking. */
+.no-animations .turn-nudge .seat.you.to-act,
+.no-animations .turn-nudge .action-bar {
+  animation: none;
+  box-shadow: 0 0 0 5px rgba(255, 221, 87, 0.9);
+}
+
+/* Large desktop screens only (they fit; smaller screens keep compact boxes): every player's box the same full size as your own. The oval breaks out of the 960 px page
+   column (up to 1300 px) to make room; tablets keep compact boxes for the other players. */
+@media (min-width: 1260px) and (min-height: 820px) {
+  .oval-table.player-oval.full-seats {
+    width: min(calc(100vw - 32px), 1300px);
+    margin-left: calc(50% - min(calc(50vw - 16px), 650px));
+    margin-right: 0;
+    max-height: none;
+    aspect-ratio: auto;
+    /* 16:9, but never taller than the window allows (so the whole table is visible), and at least 560 px. */
+    height: min(calc(min(100vw - 32px, 1300px) * 0.5625), max(560px, calc(100vh - 190px)));
+    --rx: 42%;
+    --ry: 40%;
+  }
+
+  .oval-table.player-oval.full-seats .oval-center {
+    width: 42%;
+  }
+
+  /* Slightly smaller cards and padding keep nine equal boxes clear of each other, even at showdown. */
+  .oval-table.player-oval.full-seats .oval-seat .seat {
+    padding: 6px 8px;
+  }
+
+  .oval-table.player-oval.full-seats .oval-seat .hole-cards .card3d {
+    width: 44px;
+    height: 62px;
+  }
+
+  .oval-table.player-oval.full-seats .oval-seat .hand-desc {
+    font-size: 0.78rem;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .oval-table.player-oval.full-seats .oval-seat,
+  .oval-table.player-oval.full-seats .oval-seat.mine {
+    width: 14%;
+    max-width: 220px;
+  }
+
+  /* Hang the action/bet pills below each box so every box is centred on its own position. */
+  .oval-table.player-oval.full-seats .seat-chips {
+    position: absolute;
+    top: calc(100% + 3px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: 100%;
+  }
+
+  .oval-table.player-oval.full-seats .pills-right .seat-chips,
+  .oval-table.player-oval.full-seats .pills-left .seat-chips {
+    top: 50%;
+    flex-direction: column;
+    max-width: 120px;
+  }
+
+  .oval-table.player-oval.full-seats .pills-right .seat-chips {
+    left: calc(100% + 4px);
+    transform: translateY(-50%);
+    align-items: flex-start;
+  }
+
+  .oval-table.player-oval.full-seats .pills-left .seat-chips {
+    left: auto;
+    right: calc(100% + 4px);
+    transform: translateY(-50%);
+    align-items: flex-end;
+  }
+}
+
+/* Gold coin stack before the pot amount. */
+.coin-stack {
+  vertical-align: -5px;
+  margin-right: 2px;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5));
 }
 
