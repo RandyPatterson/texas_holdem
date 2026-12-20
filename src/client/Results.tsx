@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { HandSummary, ResultsResponse } from '../shared/types';
 import { api } from './api';
+import { CollapsiblePanel } from './CollapsiblePanel';
 import { navigate } from './navigation';
 import { PlayingCard } from './PlayingCard';
 
@@ -71,8 +72,12 @@ export function HandSummaryView({ hand }: { hand: HandSummary }) {
 /** The session totals table; departed players are marked and keep the balance they left with. */
 export function SessionTotals({ results }: { results: ResultsResponse }) {
   return (
-    <section className="results" aria-label="Session results">
-      <h2>{results.final ? 'Final results' : 'Session totals'}</h2>
+    <CollapsiblePanel
+      storageKey="totals"
+      title={results.final ? 'Final results' : 'Session totals'}
+      label="Session results"
+      className="results"
+    >
       <table>
         <thead>
           <tr>
@@ -103,7 +108,7 @@ export function SessionTotals({ results }: { results: ResultsResponse }) {
         </tbody>
       </table>
       {!results.final && <p className="hint">Live balances update between hands.</p>}
-    </section>
+    </CollapsiblePanel>
   );
 }
 

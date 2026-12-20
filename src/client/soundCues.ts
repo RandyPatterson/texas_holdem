@@ -7,8 +7,8 @@ export type SoundCue =
 const ACTION_GAP_MS = 140;
 /** The shuffle plays first; blinds follow, then hole cards slide (TableView's SHUFFLE_LEAD_MS). */
 const BLINDS_AFTER_SHUFFLE_MS = 500;
-/** Approximate length of the money sounds (see sound.ts). */
-const MONEY_SOUND_MS = { chips: 450, allIn: 650 } as const;
+/** Approximate length of the money sounds (see sound.ts; all-in matches public/sounds/all-in.mp3). */
+const MONEY_SOUND_MS = { chips: 450, allIn: 1000 } as const;
 /** After money goes into the pot, the turn passes this long after its sound finishes. */
 export const TURN_PAUSE_AFTER_MONEY_MS = 500;
 
@@ -93,8 +93,10 @@ export function soundCues(prev: PlayerView, view: PlayerView): SoundCue[] {
   const winAt = winDelayMs(prev, view);
   if (winAt !== null) cues.push({ name: 'win', delayMs: winAt });
 
-  // The ding plays when the turn actually passes to you (after any money sound and pause).
-  if (!prev.legalActions && view.legalActions) cues.push({ name: 'turn', delayMs: turnHoldMs(prev, view) });
+  // The ding plays when the turn actually passes to you (after any money sound and pause),
+  // but not when a check handed you the turn: the knock already says it and the two clash.
+  const checked = cues.some((cue) => cue.name === 'check');
+  if (!prev.legalActions && view.legalActions && !checked) cues.push({ name: 'turn', delayMs: turnHoldMs(prev, view) });
 
   const seated = (v: PlayerView) => v.seats.filter(Boolean).length;
   if (seated(view) > seated(prev)) cues.push({ name: 'join', delayMs: 0 });

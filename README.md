@@ -214,10 +214,13 @@ Everything here is enforced by the server; the buttons only send requests.
 - **Hand evaluator:** application-owned (`src/engine/evaluator.ts`) and covered by fixtures, rather than
   adopting `poker-utils` before its validation. It is isolated behind a small interface so it can be swapped.
 - **Animation and sound:** cards slide from the centre of the table face-down and flip when they may be seen.
-  Sound effects are synthesized in the browser (Web Audio API, no audio files): riffle shuffle, card deal and flip,
-  coins dropping for blinds/calls/raises (more coins for bigger bets), a stack push for all-ins, a table knock for
-  checks, a muck swish for folds, chips swept to the winner, a ding when it becomes
-  your turn, and soft cues for a player joining, pause/resume, rejected actions, and the session ending. Header toggles
+  Most sound effects are synthesized in the browser (Web Audio API): riffle shuffle, card deal and flip,
+  coins dropping for blinds/calls/raises (more coins for bigger bets), a single loud door knock for
+  checks, chips swept to the winner, a ding when it becomes
+  your turn (skipped when a check passes you the turn, so it doesn't clash with the knock), and soft cues for a player
+  joining, pause/resume, rejected actions, and the session ending. Folds and all-ins play recorded files from
+  `src/client/public/sounds/` (`player-folds.mp3`, `all-in.mp3`; replace a file to change the sound), loaded after
+  your first click with any silent lead-in skipped; if a file is missing the synthesized swish/stack push plays instead. Header toggles
   (🔊 sound and ✨ motion) are remembered per browser. Browsers allow audio only after your first click or key press on the page,
   and nothing replays when the page loads or reconnects. When chips go into the pot, the turn passes to the next player
   (highlight, action buttons, and their ding) only after the chip sound plus a 0.5 s pause; checks and folds pass it
@@ -237,7 +240,10 @@ Everything here is enforced by the server; the buttons only send requests.
   is no manual switch. On large desktop screens (at least 1260 × 820 px) every player's box is the same full size as
   your own, with the table widened up to 1300 px and kept within the window; smaller desktops and tablets use compact
   boxes for the other players so everything fits.
-- **Observers:** at the bottom of the table page, below the session totals and the invite link, players see an **Observer link** (`/observe/<table id>`, the same id as the
+- **Collapsible panels:** the Table activity, last Hand, Session totals and Invite and observer links panels open
+  and close by clicking their heading. They start open, and each panel's open/closed choice is remembered in that
+  browser (including on the observer and history pages).
+- **Observers:** at the bottom of the table page, below the session totals, the **Invite and observer links** panel holds the **Observer link** (`/observe/<table id>`, the same id as the
   invite). Anyone with it can watch live without a seat: an oval table showing all 9 seats (unoccupied ones read
   "Empty") with each player's name, chips, last action and turn highlight, the community cards, the same deal/flip
   animations, sounds, turn pacing and winner banner. Below the table, a "Table activity" log groups each hand's full

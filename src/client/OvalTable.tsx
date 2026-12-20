@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { Card, HandSummary, PlayerView, PublicActionRecord, SeatView, Street } from '../shared/types';
+import { CollapsiblePanel } from './CollapsiblePanel';
 import { PlayingCard } from './PlayingCard';
 import { CenterBoard, dealOrder, Seat } from './TableView';
 import { FULL_SEATS_QUERY, useMediaQuery } from './useWideLayout';
@@ -239,8 +240,7 @@ export function ActivityLog({ hands }: { hands: HandLog[] }) {
   }, [hands, opened]);
 
   return (
-    <section className="action-log panel" aria-label="Table activity">
-      <h2>Table activity</h2>
+    <CollapsiblePanel storageKey="activity" title="Table activity" label="Table activity" className="action-log">
       {groups.length === 0 ? (
         <p className="muted">Each hand's bets, cards and winners will appear here.</p>
       ) : (
@@ -297,7 +297,7 @@ export function ActivityLog({ hands }: { hands: HandLog[] }) {
           })}
         </ol>
       )}
-    </section>
+    </CollapsiblePanel>
   );
 }
 

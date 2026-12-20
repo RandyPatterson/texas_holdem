@@ -11,6 +11,59 @@ let enabled = readEnabled();
 // Silence the burst of state that arrives on page load or reconnect.
 let suppressedUntil = Number.POSITIVE_INFINITY;
 
+/** Recorded sound files (served from public/sounds); the synthesized sound is the fallback. */
+const SAMPLE_URLS = {
+  fold: '/sounds/player-folds.mp3',
+  allIn: '/sounds/all-in.mp3',
+} as const;
+type SampleName = keyof typeof SAMPLE_URLS;
+/** Recordings are mixed a little hotter than the synthesized bus so they sit at a similar level. */
+const SAMPLE_GAIN = 1.5;
+const samples: Partial<Record<SampleName, { buffer: AudioBuffer; offset: number }>> = {};
+let samplesRequested = false;
+
+/** Where the audio really starts: MP3 files carry encoder padding and lead-in silence. */
+function firstAudibleSecond(buffer: AudioBuffer): number {
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) {
+    if (Math.abs(data[i]!) > 0.01) return Math.max(0, i / buffer.sampleRate - 0.005);
+  }
+  return 0;
+}
+
+function loadSamples(ac: AudioContext): void {
+  if (samplesRequested) return;
+  samplesRequested = true;
+  for (const [name, url] of Object.entries(SAMPLE_URLS) as [SampleName, string][]) {
+    fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error(`${url}: ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((data) => ac.decodeAudioData(data))
+      .then((buffer) => {
+        samples[name] = { buffer, offset: firstAudibleSecond(buffer) };
+      })
+      .catch(() => {
+        // Missing or undecodable file: keep using the synthesized sound.
+      });
+  }
+}
+
+/** Plays a recorded sound if it has loaded; returns false so the caller can synthesize instead. */
+function playSample(ac: AudioContext, name: SampleName, at: number): boolean {
+  const sample = samples[name];
+  if (!sample || !master) return false;
+  const src = ac.createBufferSource();
+  src.buffer = sample.buffer;
+  const gain = ac.createGain();
+  gain.gain.value = SAMPLE_GAIN;
+  src.connect(gain);
+  gain.connect(master);
+  src.start(at, sample.offset);
+  return true;
+}
+
 function readEnabled(): boolean {
   try {
     return localStorage.getItem(SOUND_KEY) !== 'off';
@@ -72,6 +125,7 @@ export function unlockAudio(): void {
     const data = noise.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
   }
+  loadSamples(ctx);
   if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
 }
 
@@ -231,31 +285,43 @@ export const sfx = {
     }
   },
 
-  /** A whole stack pushed in. */
+  /** A whole stack pushed in: the all-in.mp3 recording, or a synthesized push until it loads. */
   allIn(delayMs = 0) {
     const ac = ready('allIn');
     if (!ac) return;
     const at = t(ac, delayMs);
+    if (playSample(ac, 'allIn', at)) return;
     tone(ac, at, 110, 0.35, 0.35, 'sine', 0.005, 55);
     for (let i = 0; i < 14; i++) clink(ac, at + 0.03 + i * 0.035 + Math.random() * 0.03, 1 - i * 0.04);
   },
 
-  /** Two knuckle taps on the table. */
+  /**
+   * One loud knock on a wooden door: knuckle crack, then the door's resonances. Most of the
+   * energy is kept above ~200 Hz so it is clearly audible on laptop and phone speakers.
+   */
   check(delayMs = 0) {
     const ac = ready('check');
     if (!ac) return;
-    for (const offset of [0, 0.12]) {
-      const at = t(ac, delayMs) + offset;
-      tone(ac, at, 170, 0.32, 0.09, 'sine', 0.003, 90);
-      burst(ac, at, { type: 'lowpass', freq: 700, peak: 0.18, attack: 0.002, decay: 0.06 });
-    }
+    const at = t(ac, delayMs);
+    // Knuckle hitting the wood.
+    burst(ac, at, { type: 'bandpass', freq: 2600, q: 0.7, peak: 0.55, attack: 0.001, decay: 0.012 });
+    burst(ac, at, { type: 'lowpass', freq: 1600, peak: 0.45, attack: 0.001, decay: 0.045 });
+    // The door panel ringing: a few damped wooden modes.
+    tone(ac, at, 230, 0.55, 0.15, 'sine', 0.001, 190);
+    tone(ac, at, 455, 0.55, 0.1, 'sine', 0.001, 420);
+    tone(ac, at, 760, 0.4, 0.07, 'sine', 0.001);
+    tone(ac, at, 1180, 0.22, 0.045, 'sine', 0.001);
+    // A little low thump for bigger speakers.
+    tone(ac, at, 110, 0.3, 0.12, 'sine', 0.002, 70);
   },
 
-  /** Cards tossed into the muck. */
+  /** A player folds: the player-folds.mp3 recording, or a synthesized muck swish until it loads. */
   fold(delayMs = 0) {
     const ac = ready('fold');
     if (!ac) return;
-    burst(ac, t(ac, delayMs), { type: 'bandpass', freq: 1400, endFreq: 500, q: 0.7, peak: 0.13, attack: 0.02, decay: 0.24 });
+    const at = t(ac, delayMs);
+    if (playSample(ac, 'fold', at)) return;
+    burst(ac, at, { type: 'bandpass', freq: 1400, endFreq: 500, q: 0.7, peak: 0.13, attack: 0.02, decay: 0.24 });
   },
 
   /** A quick riffle shuffle before the deal. */

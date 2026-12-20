@@ -58,6 +58,10 @@ describe('sound cues', () => {
     expect(names(s1, s2, 2)).toEqual(['fold', 'turn']);
     const s3 = act(s2, 2, { type: 'check' }); // closes preflop
     expect(names(s2, s3, 0)).toEqual(['check']);
+    // A check that passes the turn to you plays only the knock, without the ding.
+    const s3b = act(s3, 2, { type: 'check' });
+    expect(view(s3b, 0).legalActions).toBeTruthy();
+    expect(names(s3, s3b, 0)).toEqual(['check']);
     const s4 = act(s3, 2, { type: 'allIn' });
     expect(names(s3, s4, 0)).toEqual(['allIn', 'turn']);
     // A repeated snapshot (e.g. a connection change) plays nothing.
@@ -128,9 +132,9 @@ describe('sound cues', () => {
     const checked = act(folded, 2, { type: 'check' });
     expect(hold(folded, checked)).toBe(0);
     const shoved = act(checked, 2, { type: 'allIn' });
-    expect(hold(checked, shoved)).toBe(650 + 500);
+    expect(hold(checked, shoved)).toBe(1000 + 500);
     // The ding for the next player waits for the same hold.
-    expect(cues(checked, shoved, 0).find((c) => c.name === 'turn')).toEqual({ name: 'turn', delayMs: 1150 });
+    expect(cues(checked, shoved, 0).find((c) => c.name === 'turn')).toEqual({ name: 'turn', delayMs: 1500 });
     // Same player still to act (e.g. a connection-only update): no hold.
     expect(hold(shoved, shoved)).toBe(0);
   });

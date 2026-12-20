@@ -15,6 +15,7 @@ import { HandSummaryView, ResultsPanel, SessionTotals } from './Results';
 import { PlayingCard } from './PlayingCard';
 import { TableView } from './TableView';
 import { ActivityLog, OvalTable, useHandLogs } from './OvalTable';
+import { CollapsiblePanel } from './CollapsiblePanel';
 import { useWideLayout } from './useWideLayout';
 import { useTurnNudge } from './useTurnNudge';
 import { useTable } from './useTable';
@@ -517,11 +518,16 @@ function LinkField({ id, label, url, hint }: { id: string; label: string; url: s
   );
 }
 
-/** The join link (while players can still sit down) and, below it, the observer link. */
+/** The join link (while players can still sit down) and, below it, the observer link, in a collapsible panel. */
 function TableLinks({ invite, joinable }: { invite: string; joinable: boolean }) {
   const origin = window.location.origin;
   return (
-    <div className="table-links">
+    <CollapsiblePanel
+      storageKey="links"
+      title={joinable ? 'Invite and observer links' : 'Observer link'}
+      label="Table links"
+      className="table-links"
+    >
       {joinable && <LinkField id="invite-url" label="Invite link" url={`${origin}/t/${invite}`} />}
       <LinkField
         id="observer-url"
@@ -529,7 +535,7 @@ function TableLinks({ invite, joinable }: { invite: string; joinable: boolean })
         url={`${origin}/observe/${invite}`}
         hint="Anyone with this link can watch the table; players' cards always stay face-down."
       />
-    </div>
+    </CollapsiblePanel>
   );
 }
 
@@ -654,10 +660,14 @@ function Game({ invite }: { invite: string }) {
       {wide && <ActivityLog hands={hands} />}
 
       {view.lastHand && (
-        <section className="panel last-hand" aria-label="Last hand">
-          <h2>Hand #{view.lastHand.handNumber}</h2>
+        <CollapsiblePanel
+          storageKey="last-hand"
+          title={`Hand #${view.lastHand.handNumber}`}
+          label="Last hand"
+          className="last-hand"
+        >
           <HandSummaryView hand={view.lastHand} />
-        </section>
+        </CollapsiblePanel>
       )}
 
       <ResultsPanel invite={invite} refreshKey={`${view.handsCompleted}-${view.status}-${occupied}`} />
