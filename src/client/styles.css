@@ -1287,6 +1287,43 @@ details summary {
 }
 
 /* Admin open-tables dashboard: one card per table, stacked on phones. */
+.public-tables {
+  max-width: 720px;
+  margin: 16px auto;
+}
+
+.public-tables h2 {
+  margin: 0;
+}
+
+.public-tables-list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.public-tables-list th,
+.public-tables-list td {
+  padding: 8px 4px;
+  border-bottom: 1px solid #2f4338;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.public-tables-list th {
+  color: var(--muted);
+}
+
+.public-table-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.public-table-actions .tooltip-wrap {
+  position: relative;
+}
+
 .admin-tables-head {
   display: flex;
   align-items: center;

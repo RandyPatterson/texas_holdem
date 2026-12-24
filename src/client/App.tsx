@@ -23,6 +23,7 @@ import { useSecondsLeft } from './useCountdown';
 
 import { navigate } from './navigation';
 import { OpenTablesDashboard } from './AdminDashboard';
+import { PublicOpenTables } from './PublicOpenTables';
 
 function usePath(): string {
   const [path, setPath] = useState(window.location.pathname);
@@ -236,10 +237,13 @@ function HomePage() {
   }
   if (state.kind === 'signedOut') {
     return (
-      <AdminLogin
-        notice={state.notice}
-        onLogin={(at) => setState({ kind: 'signedIn', expiresAt: at })}
-      />
+      <>
+        <AdminLogin
+          notice={state.notice}
+          onLogin={(at) => setState({ kind: 'signedIn', expiresAt: at })}
+        />
+        <PublicOpenTables />
+      </>
     );
   }
   return (
@@ -276,8 +280,7 @@ function AdminLogin({ notice, onLogin }: { notice: string | null; onLogin: (expi
     <form className="panel" onSubmit={submit} aria-labelledby="admin-login-title">
       <h1 id="admin-login-title">Admin login</h1>
       <p className="muted">
-        Only the admin can create tables. Players and observers don't need to log in: open the invite or observer link you were
-        sent.
+        You must login to create tables
       </p>
       {notice && (
         <p className="banner" role="status">

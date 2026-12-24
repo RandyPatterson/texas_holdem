@@ -247,6 +247,16 @@ export interface AdminTablesResponse {
   tables: AdminTableSummary[];
 }
 
+/** Public table discovery exposes join links, but no player or admin credentials. */
+export type OpenTableSummary = Pick<
+  AdminTableSummary,
+  'createdAt' | 'occupiedSeats' | 'maxSeats' | 'connectedPlayers' | 'playerPath' | 'observerPath'
+>;
+
+export interface OpenTablesResponse {
+  tables: OpenTableSummary[];
+}
+
 export interface TableInfoResponse {
   status: TableStatus;
   settings: TableSettings;

@@ -267,7 +267,7 @@ export class TableService {
     const rows = this.db
       .prepare(
         `SELECT t.id, t.invite_id AS inviteId, t.status, t.created_at AS createdAt,
-           (SELECT COUNT(*) FROM players p WHERE p.table_id = t.id) AS occupiedSeats
+           (SELECT COUNT(*) FROM players p WHERE p.table_id = t.id AND p.left_at IS NULL) AS occupiedSeats
          FROM game_tables t WHERE t.status IN ('waiting', 'running', 'paused')
          ORDER BY t.created_at DESC, t.invite_id ASC`,
       )

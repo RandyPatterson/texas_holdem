@@ -34,13 +34,14 @@ NODE_ENV=production npm start   # serves API, sockets and the built client on $P
 ```
 
 Open the app, log in as the admin, create a table, and share the invite link. Players and observers
-never log in. Testing several players on one machine needs
+never log in. The signed-out home page also lists open tables, with links to join or observe.
+Anyone who can reach the app can discover and use those links. Testing several players on one machine needs
 separate cookie jars (e.g. one normal and one private window, or `localhost` vs `127.0.0.1`).
 
 ## Admin login
 
-Only the single admin configured on the server can **create tables**. Everything else is unchanged:
-players join and play through invite links, observers watch through observer links, and the host
+Only the single admin configured on the server can **create tables**:
+players join and play through invite links or the public table list, observers watch through observer links, and the host
 controls a table through the host seat they got when creating it. None of those need an admin login.
 
 - **Configuration:** set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in the server environment. The server
@@ -61,7 +62,9 @@ controls a table through the host seat they got when creating it. None of those 
 
 Below the create-table form, the signed-in admin sees **Open tables**: every waiting, running and
 paused table saved on the server (including ones restored after a restart; ended tables are not
-shown). It is never public: listing and deleting need an admin session (`401` otherwise).
+shown). The full admin dashboard and deletion need an admin session (`401` otherwise). The signed-out
+home page separately lists open tables newest first, including occupied seats, connected players and
+player/observer links. It refreshes every 10 seconds while visible.
 
 - Each table shows its number (or legacy invite id), status, creation time, occupied seats, and how
   many players and observers are **connected right now**, plus its invite and observer links with

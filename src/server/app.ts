@@ -8,7 +8,7 @@ import { ADMIN_COOKIE, ADMIN_SESSION_MS, AdminSessions, isInviteId, seatCookieNa
 import { requireAdminCredentials, type ServerConfig } from './config';
 import { openDatabase, type DB } from './db';
 import { RequestError, TableService } from './tableService';
-import type { AdminTablesResponse } from '../shared/types';
+import type { AdminTablesResponse, OpenTablesResponse } from '../shared/types';
 
 export interface AppServer {
   httpServer: http.Server;
@@ -201,6 +201,15 @@ export function createAppServer(options: Options): AppServer {
   api.delete('/admin/tables/:invite', (req, res) => {
     service.deleteOpenTable(inviteParam(req));
     res.status(204).end();
+  });
+
+  api.get('/tables', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const tables = service.listOpenTables().map(({ createdAt, occupiedSeats, maxSeats, connectedPlayers, playerPath, observerPath }) => ({
+      createdAt, occupiedSeats, maxSeats, connectedPlayers, playerPath, observerPath,
+    }));
+    const body: OpenTablesResponse = { tables };
+    res.json(body);
   });
 
   api.post('/tables', (req, res) => {

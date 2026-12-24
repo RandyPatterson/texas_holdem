@@ -1,4 +1,4 @@
-type PokerIconName = 'fold' | 'check' | 'call' | 'allIn' | 'raise' | 'sitOut' | 'leave' | 'deal' | 'end' | 'players';
+type PokerIconName = 'fold' | 'check' | 'call' | 'allIn' | 'raise' | 'sitOut' | 'leave' | 'deal' | 'end' | 'players' | 'observe';
 
 export function PokerIcon({ action }: { action: PokerIconName }) {
   return (
@@ -80,6 +80,12 @@ export function PokerIcon({ action }: { action: PokerIconName }) {
           <path d="M7 10h10M6 3h2m8 0h2M6 21h2m8 0h2M1 11v2m22-2v2" />
           <circle cx="9" cy="13" r="1" />
           <circle cx="15" cy="13" r="1" />
+        </>
+      )}
+      {action === 'observe' && (
+        <>
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+          <circle cx="12" cy="12" r="3" />
         </>
       )}
     </svg>

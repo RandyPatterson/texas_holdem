@@ -8,7 +8,7 @@ import { backupDatabase, restoreDatabase } from '../src/server/backup';
 import Database from 'better-sqlite3';
 import { MIGRATIONS, openDatabase } from '../src/server/db';
 import { TableService } from '../src/server/tableService';
-import type { AdminTableSummary, AdminTablesResponse, CommandPayload, CommandResult, PlayerView, ResultsResponse, TableSettings } from '../src/shared/types';
+import type { AdminTableSummary, AdminTablesResponse, CommandPayload, CommandResult, OpenTablesResponse, PlayerView, ResultsResponse, TableSettings } from '../src/shared/types';
 
 let dir: string;
 let dbPath: string;
@@ -855,6 +855,40 @@ describe('admin table management', () => {
       socket.once('connect_error', reject);
     });
   }
+
+  it('publicly lists only open tables, newest first, with current seats and player connections', async () => {
+    const { base, server } = await start();
+    const empty = await fetch(`${base}/api/tables`);
+    expect(empty.status).toBe(200);
+    expect(empty.headers.get('cache-control')).toBe('no-store');
+    expect(await empty.json()).toEqual({ tables: [] });
+
+    const older = await setupTable(base);
+    const newer = await setupTable(base);
+    const ended = await setupTable(base);
+    server.db.prepare('UPDATE game_tables SET created_at = ? WHERE invite_id = ?').run('2026-01-01T00:00:00.000Z', older.inviteId);
+    server.db.prepare('UPDATE game_tables SET created_at = ? WHERE invite_id = ?').run('2026-02-01T00:00:00.000Z', newer.inviteId);
+    server.db.prepare("UPDATE game_tables SET status = 'ended' WHERE invite_id = ?").run(ended.inviteId);
+    server.db.prepare("UPDATE players SET left_at = ? WHERE table_id = (SELECT id FROM game_tables WHERE invite_id = ?) AND is_host = 0")
+      .run('2026-01-02T00:00:00.000Z', older.inviteId);
+    await connect(base, newer.inviteId, newer.hostCookie);
+    await observe(base, newer.inviteId);
+
+    const response = await fetch(`${base}/api/tables`);
+    const { tables: listed } = await response.json() as OpenTablesResponse;
+    expect(listed).toEqual([
+      {
+        createdAt: '2026-02-01T00:00:00.000Z', occupiedSeats: 2, maxSeats: 9, connectedPlayers: 1,
+        playerPath: `/t/${newer.inviteId}`, observerPath: `/observe/${newer.inviteId}`,
+      },
+      {
+        createdAt: '2026-01-01T00:00:00.000Z', occupiedSeats: 1, maxSeats: 9, connectedPlayers: 0,
+        playerPath: `/t/${older.inviteId}`, observerPath: `/observe/${older.inviteId}`,
+      },
+    ]);
+    expect((await list(base)).status).toBe(401);
+    expect((await remove(base, newer.inviteId)).status).toBe(401);
+  });
 
   it('requires an admin session to list or delete, and never caches', async () => {
     const { base, server } = await start(dbPath, { adminSessionMs: 300 });
